@@ -78,6 +78,12 @@ set(plClient_SOURCES
     pnAllCreatables.cpp
 )
 
+if(PLASMA_BUILD_OPENXR_CLIENT)
+    find_package(OpenXR CONFIG REQUIRED)
+    list(APPEND plClient_HEADERS plOpenXRMovement.h plOpenXRSettingsPanel.h)
+    list(APPEND plClient_SOURCES plOpenXRMovement.cpp plOpenXRSettingsPanel.cpp)
+endif()
+
 set(plClient_RESOURCES
 )
 
@@ -145,6 +151,11 @@ plasma_executable(plClient CLIENT INSTALL_PDB
         ${plClient_SOURCES} ${plClient_HEADERS}
         ${plClient_TEXT} ${plClient_RESOURCES}
 )
+
+if(PLASMA_BUILD_OPENXR_CLIENT)
+    target_compile_definitions(plClient PRIVATE PLASMA_OPENXR_CLIENT)
+    target_link_libraries(plClient PRIVATE OpenXR::openxr_loader pfDX11Pipeline pfMessage d3d11 dxgi)
+endif()
 
 if(APPLE)
     # We need to filter out the XIB files so the source XML files don't get bundled

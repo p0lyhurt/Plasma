@@ -80,6 +80,9 @@ class plNetCommAuthMsg;
 class plOperationProgress;
 class plPageTreeMgr;
 class plPipeline;
+#ifdef PLASMA_OPENXR_CLIENT
+class plOpenXRMovement;
+#endif
 class plPreloaderMsg;
 class hsResMgr;
 class plResPatcherMsg;
@@ -115,6 +118,9 @@ protected:
     hsBitVector             fFlags;
 
     plInputManager*         fInputManager;
+#ifdef PLASMA_OPENXR_CLIENT
+    plOpenXRMovement*       fOpenXRMovement;
+#endif
 
     plPageTreeMgr*          fPageMgr;
     std::vector<plRoomRec>  fRooms;
@@ -279,6 +285,7 @@ public:
     plInputManager*     GetInputManager() { return fInputManager; }
 
     plPipeline*     GetPipeline() { return fPipeline; }
+    const plTransitionMgr* GetTransitionMgr() const { return fTransitionMgr; }
 
     plSceneNode*    GetCurrentScene() { return fCurrentNode; }
 

@@ -912,6 +912,24 @@ public:
     static bool CreateDir(const plFileName & directory);
 
     static plFileName GetUserPath();
+    struct VRSettings
+    {
+        bool fActive = false;
+        bool fPanelOpen = false;
+        bool fHeadSteering = true;
+        bool fSnapTurning = false;
+        bool fFollowAnimations = true;
+        bool fMotionVignette = false;
+        bool fLeftHandPointer = false;
+        int fSnapDegrees = 30;
+        int fSmoothDegreesPerSecond = 115;
+        int fSeatedHeightCm = 0;
+        int fMiniKISizePercent = 100;
+        int fCameraTransitionMs = 650;
+        int fInteractionSmoothingMs = 250;
+        bool fRecenterRequested = false;
+    };
+    static VRSettings fVRSettings;
     static plFileName GetInitPath();
 
     static void SetBehaviorNetFlags(pyKey & behKey, bool netForce, bool netProp);

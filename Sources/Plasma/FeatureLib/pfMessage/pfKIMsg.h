@@ -118,7 +118,8 @@ class pfKIMsg : public plMessage
             kKIDownSizeFont,            // down size the font of the chat area
             kKIOpenYeehsaBook,          // open the playerbook if not already open
             kKIOpenKI,                  // open up in degrees the KI
-            kKIShowCCRHelp,             // show the CCR help dialog
+            kKIShowCCRHelp,             // legacy name for the options menu command
+            kKIShowOptionsMenu = kKIShowCCRHelp,
             kKICreateMarker,            // create a marker
             kKICreateMarkerFolder,      // create a marker folder in the current Age's journal folder
             kKILocalChatErrorMsg,       // display error message in chat window
@@ -150,6 +151,7 @@ class pfKIMsg : public plMessage
             kUpdatePelletScore,         // Updates the pellet score
             kFriendInviteSent,          // Friend invite was attempted and result received
             kRegisterImager,            // Register imager with the KI
+            kVRCaptureGZMarker = 63,    // Activate the in-range marker with the VR pointer
             kNoCommand
         };
 
@@ -221,7 +223,7 @@ class pfKIMsg : public plMessage
         float       GetDelay() { return fDelay; }
 
         void        SetIntValue( int32_t value ) { fValue = value; }
-        int32_t     GetIntValue() { return fValue; }
+        int32_t     GetIntValue() const { return fValue; }
 };
 
 #endif // _pfKIMsg_h

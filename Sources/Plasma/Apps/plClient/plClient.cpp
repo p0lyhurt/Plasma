@@ -56,6 +56,12 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "hsWindows.h"
 
 #include "plClient.h"
+#ifdef PLASMA_OPENXR_CLIENT
+#include "plOpenXRMovement.h"
+#include "pfMessage/pfKIMsg.h"
+#include <cstdlib>
+#include <cstring>
+#endif
 
 #ifdef HS_BUILD_FOR_WIN32
 #   include "plWinDpi/plWinDpi.h"
@@ -178,7 +184,11 @@ plClient* plClient::fInstance = nullptr;
 
 plClient::plClient()
     : fPipeline(), fDone(), fQuitIntro(), fWindowHndl(),
-      fInputManager(), fConsole(), fCurrentNode(), fNewCamera(),
+      fInputManager(),
+#ifdef PLASMA_OPENXR_CLIENT
+      fOpenXRMovement(),
+#endif
+      fConsole(), fCurrentNode(), fNewCamera(),
       fTransitionMgr(), fLinkEffectsMgr(), fProgressBar(),
       fGameGUIMgr(), fWindowActive(), fAnimDebugList(),
       fClampCap(-1), fQuality(), fPageMgr(), fFontCache(),
@@ -252,6 +262,11 @@ bool plClient::Shutdown()
 
     // Just in case, clear this out (trying to fix a crash bug where this is still active at shutdown)
     plDispatch::SetMsgRecieveCallback(nullptr);
+
+#ifdef PLASMA_OPENXR_CLIENT
+    delete fOpenXRMovement;
+    fOpenXRMovement = nullptr;
+#endif
 
     // Let the resmanager know we're going to be shutting down.
     hsgResMgr::ResMgr()->BeginShutdown();
@@ -458,6 +473,20 @@ void plClient::InitInputs()
 
     if( fWindowActive )
         fInputManager->Activate( true );
+
+#ifdef PLASMA_OPENXR_CLIENT
+    const char* openXrInput = std::getenv("PLASMA_OPENXR_INPUT");
+    if (openXrInput != nullptr && std::strcmp(openXrInput, "1") == 0)
+    {
+        fOpenXRMovement = new plOpenXRMovement;
+        if (!fOpenXRMovement->Initialize())
+        {
+            hsStatusMessage("OpenXR movement input failed to initialize; continuing with desktop input.");
+            delete fOpenXRMovement;
+            fOpenXRMovement = nullptr;
+        }
+    }
+#endif
 }
 
 void plClient::ISetGraphicsDefaults()
@@ -633,6 +662,12 @@ void plClient::IDispatchMsgReceiveCallback()
 //============================================================================
 bool plClient::MsgReceive(plMessage* msg)
 {
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement) {
+        if (const auto* ki = pfKIMsg::ConvertNoRef(msg))
+            fOpenXRMovement->HandleKIMessage(*ki);
+    }
+#endif
     if (plGenRefMsg * genRefMsg = plGenRefMsg::ConvertNoRef(msg)) {
         // do nothing, we just use the client's key to ref vault image nodes.
         return true;
@@ -1521,6 +1556,10 @@ bool plClient::StartInit()
     plInputManager::SetRecenterMouse(false);
 
     plgDispatch::Dispatch()->RegisterForExactType(plMovieMsg::Index(), GetKey());
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement)
+        plgDispatch::Dispatch()->RegisterForExactType(pfKIMsg::Index(), GetKey());
+#endif
 
     // create the listener for the audio system:
     plListener* pLMod = new plListener;
@@ -1595,7 +1634,14 @@ bool plClient::MainLoop()
     if (IUpdate())
         return true;
 
-    if (IDraw())
+    const bool done = IDraw();
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement) {
+        const bool drawScene = !done && !plProgressMgr::GetInstance()->IsActive();
+        fOpenXRMovement->FinishFrame(drawScene ? fPageMgr : nullptr, fPipeline);
+    }
+#endif
+    if (done)
         return true;
 
     plProfileManagerFull::Instance().EndFrame();
@@ -1678,6 +1724,10 @@ bool plClient::IUpdate()
     plProfile_EndTiming(TimeMsg);
 
     plProfile_BeginTiming(EvalMsg);
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement)
+        fOpenXRMovement->Update();
+#endif
     plEvalMsg* eval = new plEvalMsg(nullptr, nullptr, nullptr, nullptr);
     plgDispatch::MsgSend(eval);
     plProfile_EndTiming(EvalMsg);
@@ -1694,7 +1744,15 @@ bool plClient::IUpdate()
         fAnimDebugList->ShowReport();
     
     plProfile_BeginTiming(Simulation);
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement)
+        fOpenXRMovement->PrepareSimulation();
+#endif
     plSimulationMgr::GetInstance()->Advance(delSecs);
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement)
+        fOpenXRMovement->FinishSimulation();
+#endif
     plProfile_EndTiming(Simulation);
             
     // At this point, we just register for a plDelayedTransformMsg when dirtied.
@@ -1718,6 +1776,10 @@ bool plClient::IUpdate()
     cameras->SetCmd(plCameraMsg::kUpdateCameras);
     cameras->SetBCastFlag(plMessage::kBCastByExactType);
     plgDispatch::MsgSend(cameras);
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement)
+        fOpenXRMovement->UpdateInteraction();
+#endif
     plProfile_EndTiming(CameraMsg);
 
     return false;
@@ -1804,8 +1866,13 @@ bool plClient::IDraw()
     plProfile_EndTiming(PreRender);
 
     plProfile_BeginTiming(MainRender);
-    if( !fFlags.IsBitSet( kFlagDBGDisableRender ) )
+    if( !fFlags.IsBitSet( kFlagDBGDisableRender ) ) {
         fPageMgr->Render(fPipeline);
+#ifdef PLASMA_OPENXR_CLIENT
+        if (fOpenXRMovement)
+            fOpenXRMovement->DrawControllers(fPipeline);
+#endif
+    }
     plProfile_EndTiming(MainRender);
 
     plProfile_BeginTiming(PostRender);
@@ -1940,6 +2007,10 @@ void plClient::IProcessRenderRequests(std::vector<plRenderRequest*>& reqs)
 {
     for (plRenderRequest* rr : reqs)
     {
+#ifdef PLASMA_OPENXR_CLIENT
+        if (fOpenXRMovement)
+            fOpenXRMovement->AddRenderTexture(rr);
+#endif
         rr->Render(fPipeline, fPageMgr);
         rr->UnRef();
     }
@@ -1953,6 +2024,12 @@ void plClient::IProcessPreRenderRequests()
 
 void plClient::IProcessPostRenderRequests()
 {
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement) {
+        for (plRenderRequest* request : fPostRenderRequests)
+            fOpenXRMovement->AddOverlay(request);
+    }
+#endif
     IProcessRenderRequests(fPostRenderRequests);
 }
 
@@ -1999,6 +2076,10 @@ void plClient::ResetDisplayDevice(int Width, int Height, int ColorDepth, bool Wi
     WindowActivate(false);
 
     fPipeline->ResetDisplayDevice(Width, Height, ColorDepth, Windowed, NumAASamples, MaxAnisotropicSamples, VSync);
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement)
+        fOpenXRMovement->SetGraphicsQuality(NumAASamples, MaxAnisotropicSamples);
+#endif
 
     ResizeDisplayDevice(Width, Height, Windowed);
 

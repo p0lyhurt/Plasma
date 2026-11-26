@@ -67,6 +67,12 @@
       }
     ],
     "features": {
+      "openxr": {
+        "description": "OpenXR loader for optional PCVR support in plClient.",
+        "dependencies": [
+          "openxr-loader"
+        ]
+      },
       "cairosvg": {
         "description": "Installs a functional cairosvg Python module for the resource.dat generator.",
         "dependencies": [

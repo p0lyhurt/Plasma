@@ -496,6 +496,14 @@ def PtGetGameTime():
     """Returns the system game time (frame based) in seconds."""
     ...
 
+def PtIsVRActive():
+    """Returns whether the OpenXR stereo client is active."""
+    ...
+
+def PtOpenVRSettings():
+    """Opens the dedicated OpenXR settings panel if available."""
+    ...
+
 def PtGetInitPath():
     """Returns the path to the client's init directory."""
     ...

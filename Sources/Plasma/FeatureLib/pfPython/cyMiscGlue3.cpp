@@ -633,6 +633,19 @@ PYTHON_GLOBAL_METHOD_DEFINITION_NOARGS(PtGetInitPath, "Returns the path to the c
     return PyUnicode_FromSTString(cyMisc::GetInitPath().AsString());
 }
 
+cyMisc::VRSettings cyMisc::fVRSettings;
+
+PYTHON_GLOBAL_METHOD_DEFINITION_NOARGS(PtIsVRActive, "Returns whether the OpenXR stereo client is active.")
+{
+    PYTHON_RETURN_BOOL(cyMisc::fVRSettings.fActive);
+}
+
+PYTHON_GLOBAL_METHOD_DEFINITION_NOARGS(PtOpenVRSettings, "Opens the dedicated OpenXR settings panel if available.")
+{
+    cyMisc::fVRSettings.fPanelOpen = cyMisc::fVRSettings.fActive;
+    PYTHON_RETURN_BOOL(cyMisc::fVRSettings.fPanelOpen);
+}
+
 ///////////////////////////////////////////////////////////////////////////
 //
 // AddPlasmaMethods - the python method definitions
@@ -701,6 +714,8 @@ void cyMisc::AddPlasmaMethods3(PyObject* m)
         PYTHON_GLOBAL_METHOD(PtCreateDir)
 
         PYTHON_GLOBAL_METHOD_NOARGS(PtGetUserPath)
+        PYTHON_GLOBAL_METHOD_NOARGS(PtIsVRActive)
+        PYTHON_GLOBAL_METHOD_NOARGS(PtOpenVRSettings)
         PYTHON_GLOBAL_METHOD_NOARGS(PtGetInitPath)
     PYTHON_END_GLOBAL_METHOD_TABLE(m, cyMisc3)
 }
