@@ -61,6 +61,7 @@ class pfGUITextBoxMod : public pfGUIControlMod
 
         ST::string      fText;
         ST::string      fLocalizationPath;
+        ST::string      fTextOverride;
         bool            fUseLocalizationPath;
 
 
@@ -103,6 +104,11 @@ class pfGUITextBoxMod : public pfGUIControlMod
         }
 
         void    SetLocalizationPath(ST::string path);
+        void    SetTextOverride(ST::string text)
+        {
+            fTextOverride = std::move(text);
+            IUpdate();
+        }
         void    SetUseLocalizationPath(bool use);
 };
 

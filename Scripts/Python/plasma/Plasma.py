@@ -3018,6 +3018,10 @@ class ptGUIControlRadioGroup(ptGUIControl):
 class ptGUIControlTextBox(ptGUIControl):
     """Plasma GUI Control Textbox class"""
 
+    def setTextOverride(self, text):
+        """Temporarily overrides the displayed text. Pass an empty string to restore the authored label."""
+        ...
+
     def __init__(self, ctrlKey):
         ...
 

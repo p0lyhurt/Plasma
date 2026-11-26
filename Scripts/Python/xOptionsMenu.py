@@ -461,6 +461,12 @@ class xOptionsMenu(ptModifier):
         self.goingToCalibration = 0
         self.refreshBindings = True
 
+    def IStartTrailer(self):
+        global gPreviewStarted
+        gPreviewStarted = 1
+        PtFadeOut(kOptionFadeOutSeconds, 1)
+        PtAtTimeCallback(self.key, kOptionFadeOutSeconds, kOptionFadeOutID)
+
     def OnFirstUpdate(self):
         global WebLaunchCmd
         "First update, load our dialogs"
@@ -577,7 +583,12 @@ class xOptionsMenu(ptModifier):
 ###############################################
         if id == OptionsMenuDlg.id:
             if event == kShowHide:
-                pass
+                if control.isEnabled() and PtIsVRActive():
+                    for index in range(control.getNumControls()):
+                        item = control.getControlModFromIndex(index)
+                        if item.getTagID() == kOptionsTrailerText or item.getKey().getName() == "GUIStaticTextBoxURULivePreview":
+                            item.setTextOverride("VR Settings")
+                            break
 
             elif event == kAction or event == kValueChanged:
                 # test to see which control had the event
@@ -599,10 +610,11 @@ class xOptionsMenu(ptModifier):
                     OptionsMenuDlg.dialog.hide()
                     KeyMapDlg.dialog.show()
                 elif omID == kOptionsTrailerBtn:
-                    gPreviewStarted = 1
+                    if PtOpenVRSettings():
+                        OptionsMenuDlg.dialog.hide()
+                        return
                     OptionsMenuDlg.dialog.hide()
-                    PtFadeOut(kOptionFadeOutSeconds,1)
-                    PtAtTimeCallback(self.key, kOptionFadeOutSeconds, kOptionFadeOutID)
+                    self.IStartTrailer()
                 elif omID == kOptionsReleaseNotes:
                     OptionsMenuDlg.dialog.hide()
                     ReleaseNotesDlg.dialog.show()
@@ -1391,18 +1403,23 @@ class xOptionsMenu(ptModifier):
         else:
             videoField.setChecked(0)
 
-        dynReflCB = GraphicsSettingsDlg.dialog.getControlModFromTag(kVideoDynamicReflectionsCheckTag)
-        dynReflTB = GraphicsSettingsDlg.dialog.getControlModFromTag(kVideoDynamicReflectionsTextTag)
-        if PtSupportsPlanarReflections():
-            respDisableItems.run(self.key, state="enableDynRefl")
-            dynReflCB.setChecked(bool(opts[xIniDisplay.kGraphicsDynamicReflections]))
-            dynReflCB.enable()
-            dynReflTB.setForeColor(ptColor().white())
+        try:
+            dynReflCB = GraphicsSettingsDlg.dialog.getControlModFromTag(kVideoDynamicReflectionsCheckTag)
+            dynReflTB = GraphicsSettingsDlg.dialog.getControlModFromTag(kVideoDynamicReflectionsTextTag)
+        except KeyError:
+            # Older GraphicsSettingsDialog pages omit the planar-reflections controls.
+            pass
         else:
-            respDisableItems.run(self.key, state="disableDynRefl")
-            dynReflCB.setChecked(False)
-            dynReflCB.disable()
-            dynReflTB.setForeColor(ptColor(0.839, 0.785, 0.695, 1))
+            if PtSupportsPlanarReflections():
+                respDisableItems.run(self.key, state="enableDynRefl")
+                dynReflCB.setChecked(bool(opts[xIniDisplay.kGraphicsDynamicReflections]))
+                dynReflCB.enable()
+                dynReflTB.setForeColor(ptColor().white())
+            else:
+                respDisableItems.run(self.key, state="disableDynRefl")
+                dynReflCB.setChecked(False)
+                dynReflCB.disable()
+                dynReflTB.setForeColor(ptColor(0.839, 0.785, 0.695, 1))
 
         # video res stuff
         vidRes = str(opts[xIniDisplay.kGraphicsWidth]) + "x" + str(opts[xIniDisplay.kGraphicsHeight])
@@ -1521,7 +1538,12 @@ class xOptionsMenu(ptModifier):
         gammaField = ptGUIControlKnob(GraphicsSettingsDlg.dialog.getControlFromTag(kGSDisplayGammaSlider))
         gamma = gammaField.getValue()
 
-        dynRefl = int(GraphicsSettingsDlg.dialog.getControlModFromTag(kVideoDynamicReflectionsCheckTag).isChecked())
+        try:
+            dynReflCB = GraphicsSettingsDlg.dialog.getControlModFromTag(kVideoDynamicReflectionsCheckTag)
+        except KeyError:
+            dynRefl = int(xIniDisplay.GetGraphicsOptions()[xIniDisplay.kGraphicsDynamicReflections])
+        else:
+            dynRefl = int(dynReflCB.isChecked())
 
         xIniDisplay.SetGraphicsOptions(width, height, colordepth, windowed, tex_quality, antialias, aniso, quality, shadowsstr, vsyncstr, shadow_quality, dynRefl)
         xIniDisplay.WriteIni()

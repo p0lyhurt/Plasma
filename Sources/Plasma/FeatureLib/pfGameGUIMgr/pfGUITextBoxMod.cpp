@@ -111,7 +111,9 @@ void    pfGUITextBoxMod::IUpdate()
     fDynTextMap->ClearToColor( GetColorScheme()->fBackColor );
 
     ST::string drawStr;
-    if (fUseLocalizationPath && !fLocalizationPath.empty() && pfLocalizationMgr::InstanceValid()) {
+    if (!fTextOverride.empty()) {
+        drawStr = fTextOverride;
+    } else if (fUseLocalizationPath && !fLocalizationPath.empty() && pfLocalizationMgr::InstanceValid()) {
         drawStr = pfLocalizationMgr::Instance().GetString(fLocalizationPath);
     } else if (!fText.empty()) {
         plLocalization::Language lang = plLocalization::GetLanguage();

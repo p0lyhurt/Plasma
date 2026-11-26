@@ -23,6 +23,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include "plGImage/plCubicEnvironmap.h"
 #include "plGImage/plDynamicTextMap.h"
 #include "plGImage/plMipmap.h"
+#include "plGImage/hsCodecManager.h"
 #include "plGLight/plLightInfo.h"
 #include "plPipeline/plFogEnvironment.h"
 #include "plPipeline/plDynamicEnvMap.h"
@@ -939,6 +940,35 @@ struct plDX11Pipeline::Impl
         return DXGI_FORMAT_UNKNOWN;
     }
 
+    static void DrawVROptionsIcon(plMipmap& atlas)
+    {
+        uint32_t pitch;
+        auto* pixels = atlas.GetLevelPtr(0, nullptr, nullptr, &pitch);
+        const int scale = 512 / atlas.GetWidth();
+        const int left = (163 + scale - 1) / scale;
+        const int right = 217 / scale;
+        const int top = (23 + scale - 1) / scale;
+        const int bottom = 73 / scale;
+        // Replace the filmstrip silhouette with the unused blue tile's interior,
+        // keeping the frame at either authored texture quality.
+        for (int y = top; y < bottom; ++y) {
+            auto* row = reinterpret_cast<uint32_t*>(pixels + y * pitch);
+            const auto* blank = reinterpret_cast<const uint32_t*>(pixels + (y + 179 / scale) * pitch);
+            std::copy_n(blank + left + 249 / scale, right - left, row + left);
+            const int height = y * scale - 48;
+            for (int x = left; x < right; ++x) {
+                const int side = std::abs(x * scale - 189);
+                const bool visor = side <= 20 && height >= -12 && height <= 11 &&
+                    (side <= 17 || (height >= -9 && height <= 8));
+                const bool strap = side > 20 && side <= 22 && height >= -6 && height <= 4;
+                const bool nose = side + 2 * (11 - height) <= 8;
+                const bool lens = (side - 9) * (side - 9) + (height + 1) * (height + 1) < 20;
+                if ((visor || strap) && !nose && !lens)
+                    row[x] = 0xffffffff;
+            }
+        }
+    }
+
     ComPtr<ID3D11ShaderResourceView> UploadTexture(plBitmap* bitmap, bool linearData)
     {
         const auto* cube = plCubicEnvironmap::ConvertNoRef(bitmap);
@@ -949,6 +979,20 @@ struct plDX11Pipeline::Impl
             faces = { cube->GetFace(plCubicEnvironmap::kRightFace), cube->GetFace(plCubicEnvironmap::kLeftFace),
                       cube->GetFace(plCubicEnvironmap::kTopFace), cube->GetFace(plCubicEnvironmap::kBottomFace),
                       cube->GetFace(plCubicEnvironmap::kFrontFace), cube->GetFace(plCubicEnvironmap::kBackFace) };
+        }
+        std::unique_ptr<plMipmap> optionsAtlas;
+        if (faces[0] && faces[0]->GetWidth() == faces[0]->GetHeight() &&
+            (faces[0]->GetWidth() == 512 || faces[0]->GetWidth() == 256) &&
+            bitmap->GetKeyName().compare_i("xoptionsguicomponents*40#0.hsm") == 0 && faces[0]->IsCompressed() &&
+            faces[0]->fDirectXInfo.fCompressionType == plBitmap::DirectXInfo::kDXT1) {
+            optionsAtlas.reset(hsCodecManager::Instance().CreateUncompressedMipmap(faces[0], hsCodecManager::k32BitDepth));
+            if (optionsAtlas && optionsAtlas->GetPixelSize() == 32) {
+                DrawVROptionsIcon(*optionsAtlas);
+                faces[0] = optionsAtlas.get();
+                hsStatusMessageF("D3D11 scene: applied the VR Options icon to the {}px UI atlas.", faces[0]->GetWidth());
+            } else {
+                optionsAtlas.reset();
+            }
         }
         const auto* first = faces[0];
         if (!first || !first->GetNumLevels())
@@ -967,7 +1011,8 @@ struct plDX11Pipeline::Impl
                 image->GetHeight() != first->GetHeight() || image->GetNumLevels() != first->GetNumLevels() ||
                 GetTextureFormat(*image, faceBlockBytes, linearData) != format)
                 return {};
-            for (uint8_t i = 0; i < image->GetNumLevels(); ++i) {
+            const uint8_t levelCount = optionsAtlas ? 1 : image->GetNumLevels();
+            for (uint8_t i = 0; i < levelCount; ++i) {
                 uint32_t width, height, pitch;
                 const void* data = image->GetLevelPtr(i, &width, &height, &pitch);
                 // Plasma stores non-block-aligned tail levels as uncompressed pixels.

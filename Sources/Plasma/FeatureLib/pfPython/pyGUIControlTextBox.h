@@ -76,6 +76,7 @@ public:
     static bool IsGUIControlTextBox(const plKey& key);
 
     void SetText(ST::string text);
+    void SetTextOverride(ST::string text);
     ST::string GetText() const;
     void SetFontSize(uint8_t size);
     void SetForeColor(pyColor& color);

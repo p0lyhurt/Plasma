@@ -86,6 +86,14 @@ void pyGUIControlTextBox::SetText(ST::string text)
     }
 }
 
+void pyGUIControlTextBox::SetTextOverride(ST::string text)
+{
+    if (fGCkey) {
+        if (auto* control = pfGUITextBoxMod::ConvertNoRef(fGCkey->ObjectIsLoaded()))
+            control->SetTextOverride(std::move(text));
+    }
+}
+
 void pyGUIControlTextBox::SetFontSize( uint8_t size )
 {
     if ( fGCkey )
