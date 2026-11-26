@@ -19,6 +19,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include "plDrawable/plAccessGeometry.h"
 #include "plDrawable/plAccessSpan.h"
 #include "plDrawable/plParticleFiller.h"
+#include "plDrawable/plWaveSetShaderConsts.h"
 #include "plGImage/plCubicEnvironmap.h"
 #include "plGImage/plDynamicTextMap.h"
 #include "plGImage/plMipmap.h"
@@ -32,6 +33,8 @@ the Free Software Foundation, either version 3 of the License, or
 #include "plScene/plVisMgr.h"
 #include "plSurface/hsGMaterial.h"
 #include "plSurface/plLayerInterface.h"
+#include "plSurface/plShader.h"
+#include "plSurface/plShaderTable.h"
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -43,6 +46,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -361,6 +365,21 @@ bool CheckResult(HRESULT result, const char* operation)
     return false;
 }
 
+struct WaveShaderEntry
+{
+    plShaderID::ID fID;
+    const char* fEntry;
+};
+
+#include "WaveShaders.generated.h"
+
+struct WaveConstants
+{
+    std::array<std::array<float, 4>, 64> fRegisters{};
+    float fFogColor[4]{};
+    float fAlphaTest[4]{ -1.f, 0.f, 0.f, 0.f };
+};
+
 ComPtr<ID3DBlob> CompileShader(const char* entry, const char* profile,
                               const char* source = kSceneShader, size_t size = sizeof(kSceneShader) - 1)
 {
@@ -427,6 +446,10 @@ struct plDX11Pipeline::Impl
     ComPtr<ID3D11PixelShader> fPixelShader;
     ComPtr<ID3D11InputLayout> fLayout;
     ComPtr<ID3D11Buffer> fConstants;
+    ComPtr<ID3D11Buffer> fWaveVertexConstants;
+    ComPtr<ID3D11Buffer> fWavePixelConstants;
+    std::unordered_map<plShaderID::ID, ComPtr<ID3D11VertexShader>> fWaveVertexShaders;
+    std::unordered_map<plShaderID::ID, ComPtr<ID3D11PixelShader>> fWavePixelShaders;
     ComPtr<ID3D11Buffer> fCursor;
     ComPtr<ID3D11Buffer> fClothingQuad;
     ComPtr<ID3D11DepthStencilView> fDepth;
@@ -467,6 +490,7 @@ struct plDX11Pipeline::Impl
     const hsMatrix44* fDisplayProjection{ nullptr };
     bool fLoggedSkinning{ false };
     std::unordered_set<ST::string> fLoggedParticles;
+    std::unordered_set<ST::string> fLoggedWaves;
     std::unordered_set<ST::string> fLoggedRenderTextures;
     bool fLoggedLayering{ false };
     bool fLoggedLightmap{ false };
@@ -509,6 +533,10 @@ struct plDX11Pipeline::Impl
         constants.Usage = D3D11_USAGE_DEFAULT;
         constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (!CheckResult(device->CreateBuffer(&constants, nullptr, &fConstants), "CreateBuffer(constants)"))
+            return false;
+        constants.ByteWidth = sizeof(WaveConstants);
+        if (!CheckResult(device->CreateBuffer(&constants, nullptr, &fWaveVertexConstants), "CreateBuffer(wave VS constants)") ||
+            !CheckResult(device->CreateBuffer(&constants, nullptr, &fWavePixelConstants), "CreateBuffer(wave PS constants)"))
             return false;
 
         std::array<SceneVertex, kCursorSegments * 9> cursor{};
@@ -1527,6 +1555,173 @@ struct plDX11Pipeline::Impl
         fContext->OMSetBlendState(GetMaterialBlend(blend), nullptr, 0xffffffff);
     }
 
+    static plShaderID::ID ShaderID(const plShader* shader)
+    {
+        return shader && shader->GetDecl() ? shader->GetDecl()->GetID() : plShaderID::Unregistered;
+    }
+
+    template <typename Shader>
+    Shader* GetWaveShader(plShaderID::ID id, std::unordered_map<plShaderID::ID, ComPtr<Shader>>& cache)
+    {
+        const auto* entry = std::find_if(std::begin(kWaveShaderEntries), std::end(kWaveShaderEntries),
+                                        [id](const auto& shader) { return shader.fID == id; });
+        if (entry == std::end(kWaveShaderEntries))
+            return nullptr;
+        auto [item, inserted] = cache.try_emplace(id);
+        if (inserted) {
+            constexpr bool vertex = std::is_same_v<Shader, ID3D11VertexShader>;
+            auto blob = CompileShader(entry->fEntry, vertex ? "vs_4_0" : "ps_4_0",
+                                      kWaveShader, sizeof(kWaveShader) - 1);
+            if (blob) {
+                if constexpr (vertex)
+                    CheckResult(fDevice->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(),
+                                                            nullptr, &item->second), entry->fEntry);
+                else
+                    CheckResult(fDevice->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(),
+                                                           nullptr, &item->second), entry->fEntry);
+            }
+        }
+        return item->second.Get();
+    }
+
+    static void CopyWaveRegisters(WaveConstants& constants, const plShader& shader)
+    {
+        const size_t count = std::min<size_t>(shader.GetNumConsts(), constants.fRegisters.size());
+        if (count)
+            std::memcpy(constants.fRegisters.data(), shader.GetConstBasePtr(), count * sizeof(plShaderConst));
+    }
+
+    static void SetWaveVertexConstants(WaveConstants& constants, const plShader& shader,
+                                       const std::array<plLayerInterface*, kTextureStages>& layers,
+                                       const hsMatrix44& localToWorld, const plViewTransform& view,
+                                       const DrawConstants& fog)
+    {
+        CopyWaveRegisters(constants, shader);
+        auto& registers = constants.fRegisters;
+        const auto eye = view.GetCameraToWorld().GetTranslate();
+        for (size_t i = 0; i < shader.GetNumPipeConsts(); ++i) {
+            const auto& pipe = shader.GetPipeConst(i);
+            const auto type = pipe.fType;
+            const size_t reg = pipe.fReg;
+            if (reg >= registers.size())
+                continue;
+            switch (type) {
+            case plPipeConst::kWorldToNDC:
+                if (reg + 4 <= registers.size())
+                    std::memcpy(registers[reg].data(), view.GetWorldToNDC().fMap, 4 * sizeof(registers[reg]));
+                break;
+            case plPipeConst::kLocalToWorld:
+                if (reg + 3 <= registers.size())
+                    std::memcpy(registers[reg].data(), localToWorld.fMap, 3 * sizeof(registers[reg]));
+                break;
+            case plPipeConst::kCamPosWorld:
+                registers[reg] = { eye.fX, eye.fY, eye.fZ, 1.f };
+                break;
+            case plPipeConst::kLayRuntime: {
+                const auto& color = layers[0]->GetRuntimeColor();
+                registers[reg] = { color.r, color.g, color.b, layers[0]->GetOpacity() };
+                break;
+            }
+            case plPipeConst::kFogSet: {
+                const float start = fog.fFogParameters[0];
+                const float end = fog.fFogParameters[1];
+                registers[reg] = end > start ? std::array{ -end, 1.f / (start - end), 0.f, 1.f }
+                                             : std::array{ 1.f, 0.f, 0.f, 1.f };
+                break;
+            }
+            default:
+                if (type >= plPipeConst::kTex3x4_0 && type <= plPipeConst::kTex1x4_7) {
+                    const auto texture = type - plPipeConst::kTex3x4_0;
+                    const auto stage = texture % 8;
+                    const size_t rows = 3 - texture / 8;
+                    if (stage < layers.size() && layers[stage] && reg + rows <= registers.size())
+                        std::memcpy(registers[reg].data(), layers[stage]->GetTransform().fMap,
+                                    rows * sizeof(registers[reg]));
+                }
+                break;
+            }
+        }
+
+        // The D3D9 draw updates its own camera-relative constants. The native
+        // shader needs the same sphere relative to the current eye or cube face.
+        const auto id = ShaderID(&shader);
+        if (id == plShaderID::vs_WaveFixedFin7 || id == plShaderID::vs_WaveDecEnv_7) {
+            const bool water = id == plShaderID::vs_WaveFixedFin7;
+            const size_t sphereReg = water ? size_t(plFixedVS7::kEnvSphereWorld) : size_t(plWaveDecVS::kEnvSphereWorld);
+            const size_t adjustReg = water ? size_t(plFixedVS7::kEnvAdjust) : size_t(plWaveDecVS::kEnvAdjust);
+            if (sphereReg < shader.GetNumConsts()) {
+                const auto& sphere = registers[sphereReg];
+                const hsVector3 toCenter(sphere[0] - eye.fX, sphere[1] - eye.fY, sphere[2] - eye.fZ);
+                registers[adjustReg] = { toCenter.fX, toCenter.fY, toCenter.fZ, toCenter.MagnitudeSquared() - sphere[3] };
+            }
+        }
+    }
+
+    bool DrawWavePass(const hsGMaterial& material, const plIcicle& span, const Geometry& geometry, const plViewTransform& view,
+                      const plFogEnvironment& defaultFog,
+                      const std::array<plLayerInterface*, kTextureStages>& layers)
+    {
+        const auto& base = *layers[0];
+        auto* vertex = base.GetVertexShader();
+        auto* pixel = base.GetPixelShader();
+        auto* vertexProgram = GetWaveShader(ShaderID(vertex), fWaveVertexShaders);
+        if (!vertexProgram)
+            return false;
+        const auto pixelID = ShaderID(pixel);
+        auto* pixelProgram = GetWaveShader(pixelID, fWavePixelShaders);
+        if (!pixelProgram)
+            return false;
+
+        WaveConstants vertexConstants, pixelConstants;
+        DrawConstants fog{};
+        SetFog(fog, span.fFogEnvironment ? *span.fFogEnvironment : defaultFog, base, true);
+        const auto& localToWorld = geometry.fWorldSpace ? hsMatrix44::IdentityMatrix() : span.fLocalToWorld;
+        SetWaveVertexConstants(vertexConstants, *vertex, layers, localToWorld, view, fog);
+        CopyWaveRegisters(pixelConstants, *pixel);
+        if (fog.fFogParameters[1] > fog.fFogParameters[0])
+            std::memcpy(pixelConstants.fFogColor, fog.fFogColor, sizeof(fog.fFogColor));
+        const uint32_t blend = base.GetBlendFlags();
+        if ((blend & (hsGMatState::kBlendTest | hsGMatState::kBlendAlpha | hsGMatState::kBlendAddColorTimesAlpha)) &&
+            !(blend & hsGMatState::kBlendAlphaAlways))
+            pixelConstants.fAlphaTest[0] = (blend & hsGMatState::kBlendAlphaTestHigh) ? 64.f / 255.f : 1.f / 255.f;
+
+        std::array<ID3D11ShaderResourceView*, kTextureSlots> textures{};
+        std::array<ID3D11SamplerState*, kTextureStages> samplers{};
+        for (size_t i = 0; i < layers.size() && layers[i]; ++i) {
+            const auto& layer = *layers[i];
+            auto* bitmap = layer.GetTexture();
+            const bool cube = plCubicEnvironmap::ConvertNoRef(bitmap) || plCubicRenderTarget::ConvertNoRef(bitmap);
+            const bool normalData = pixelID == plShaderID::ps_MoreCosines || pixelID == plShaderID::ps_BiasNormals ||
+                                    (i == 0 && pixelID == plShaderID::ps_WaveDecEnv);
+            textures[cube ? kTextureStages + i : i] = GetBitmapTexture(bitmap, normalData);
+            samplers[i] = fSamplers[layer.GetClampFlags() & hsGMatState::kClampTexture].Get();
+        }
+
+        fContext->UpdateSubresource(fWaveVertexConstants.Get(), 0, nullptr, &vertexConstants, 0, 0);
+        fContext->UpdateSubresource(fWavePixelConstants.Get(), 0, nullptr, &pixelConstants, 0, 0);
+        ID3D11Buffer* vsConstants = fWaveVertexConstants.Get();
+        ID3D11Buffer* psConstants = fWavePixelConstants.Get();
+        fContext->VSSetConstantBuffers(1, 1, &vsConstants);
+        fContext->PSSetConstantBuffers(1, 1, &psConstants);
+        fContext->VSSetShader(vertexProgram, nullptr, 0);
+        fContext->PSSetShader(pixelProgram, nullptr, 0);
+        SetMaterialState(base, span, geometry, view, false);
+        fContext->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+        fContext->PSSetShaderResources(0, static_cast<UINT>(textures.size()), textures.data());
+        fContext->DrawIndexed(geometry.fIndexCount, 0, 0);
+        fContext->VSSetShader(fVertexShader.Get(), nullptr, 0);
+        fContext->PSSetShader(fPixelShader.Get(), nullptr, 0);
+        if (!fActiveRenderTexture && ShaderID(vertex) == plShaderID::vs_WaveFixedFin7 &&
+            fLoggedWaves.insert(material.GetKeyName()).second) {
+            const auto* environment = layers[3] ? layers[3]->GetTexture() : nullptr;
+            hsStatusMessageF("D3D11 scene: WaveSet7 {} drew with normals {} and environment {} (bound {}).",
+                             material.GetKeyName(), textures[0] != nullptr,
+                             environment ? environment->GetKeyName() : ST::string(), textures[7] != nullptr);
+        }
+        ++fDrawCalls;
+        return true;
+    }
+
     void DrawMaterialPass(const plIcicle& span, hsGMaterial& material, const Geometry& geometry,
                           const hsMatrix44& localToClip, const std::array<plLayerInterface*, kTextureStages>& layers,
                           size_t count, const plViewTransform& view, const plFogEnvironment& defaultFog,
@@ -1714,6 +1909,23 @@ struct plDX11Pipeline::Impl
             if (!base)
                 continue;
             std::array<plLayerInterface*, kTextureStages> layers{ base };
+            if (!singleLayer && base->GetVertexShader() && base->GetPixelShader()) {
+                size_t count = 1;
+                while (count < layers.size() && i + count - 1 < end) {
+                    auto* next = material->GetLayer(i + count - 1);
+                    if (!next || next->GetVertexShader() != base->GetVertexShader() ||
+                        next->GetPixelShader() != base->GetPixelShader() ||
+                        (next->GetMiscFlags() & hsGMatState::kMiscRestartPassHere))
+                        break;
+                    layers[count++] = next;
+                }
+                if (DrawWavePass(*material, span, *geometry, view, defaultFog, layers)) {
+                    i += count - 1;
+                    continue;
+                }
+                layers.fill(nullptr);
+                layers[0] = base;
+            }
             size_t count = 1;
             if (!(base->GetBlendFlags() & hsGMatState::kBlendNoColor) &&
                 !(base->GetMiscFlags() & hsGMatState::kMiscTroubledLoner)) {
@@ -1846,7 +2058,17 @@ void plDX11Pipeline::StartFrame()
 bool plDX11Pipeline::SupportsRenderTexture(const plRenderRequest& request)
 {
     const auto* target = request.GetRenderTarget();
-    return target && plDynamicEnvMap::ConvertNoRef(target->GetParent());
+    if (!target)
+        return false;
+    if (plDynamicEnvMap::ConvertNoRef(target->GetParent()))
+        return true;
+    const auto* drawable = plDrawableSpans::ConvertNoRef(request.GetClearDrawable());
+    if (!drawable || drawable->GetSpanArray().empty())
+        return false;
+    auto* material = drawable->GetMaterial(drawable->GetSpan(0)->fMaterialIdx);
+    const auto* layer = material && material->GetNumLayers() ? material->GetLayer(0) : nullptr;
+    const auto id = layer ? Impl::ShaderID(layer->GetVertexShader()) : plShaderID::Unregistered;
+    return id == plShaderID::vs_CompCosines || id == plShaderID::vs_WaveGraph2;
 }
 
 void plDX11Pipeline::DrawRenderTexture(const plRenderRequest& request, plPageTreeMgr& pages, const plPipeline& scene)

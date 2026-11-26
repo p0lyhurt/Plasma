@@ -155,6 +155,7 @@ namespace plFixedVS7
         kDirXSqKW                   = 34,
         kDirXDirYKW                 = 35,
         kDirYSqKW                   = 36,
+        kEnvSphereWorld             = 37,
 
         kNumConsts
     };
@@ -417,6 +418,7 @@ namespace plWaveDecVS // closely related to plFixedVS and plShoreVS
         kDirXSqKW                   = 35, // Only used by DecalEnv
         kDirXDirYKW                 = 36, // Only used by DecalEnv
         kDirYSqKW                   = 37, // Only used by DecalEnv
+        kEnvSphereWorld             = 38,
 
         kNumConsts
     };

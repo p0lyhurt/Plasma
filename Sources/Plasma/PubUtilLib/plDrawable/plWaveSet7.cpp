@@ -2185,8 +2185,8 @@ hsGMaterial* plWaveSet7::ICreateFixedMatPS(hsGMaterial* mat, const int numUVWs)
     hsAssert(mat, "Nil mat should have been filtered out before calling this");
 
     // Check if we've already done this one.
-    if( (mat->GetNumLayers() == 4)
-        &&(mat->GetLayer(3) == fFixedLayers[3]) )
+    if (mat->GetNumLayers() == 4 && fFixedVShader &&
+        mat->GetLayer(0)->GetVertexShader() == fFixedVShader)
         return mat;
 
     // First, strip off whatever's on there now.
@@ -2197,7 +2197,14 @@ hsGMaterial* plWaveSet7::ICreateFixedMatPS(hsGMaterial* mat, const int numUVWs)
         hsgResMgr::ResMgr()->SendRef(mat->GetLayer(i)->GetKey(), refMsg, plRefFlags::kActiveRef);
     }
 
-    plRenderTarget* rt = ICreateTransferRenderTarget("CompRT", kCompositeSize);
+    // All surface materials in this set sample the same animated normals.
+    // There is only one bump render request per WaveSet7.
+    if (!fBumpReq) {
+        auto* target = ICreateTransferRenderTarget("CompRT", kCompositeSize);
+        fBumpReq = ICreateRenderRequest(target, fBumpDraw, -100.f);
+        fBumpReqMsg = new plRenderRequestMsg(GetKey(), fBumpReq);
+    }
+    auto* rt = fBumpReq->GetRenderTarget();
 
     if( mat->GetNumLayers() && mat->GetLayer(0) )
     {
@@ -2209,9 +2216,6 @@ hsGMaterial* plWaveSet7::ICreateFixedMatPS(hsGMaterial* mat, const int numUVWs)
     fFixedLayers[2] = ICreateTotalLayer(rt, mat, 2, "Fix");
     fFixedLayers[3] = ICreateTotalEnvLayer(fEnvMap, mat, 3, "Fix");
 
-
-    fBumpReq = ICreateRenderRequest(rt, fBumpDraw, -100.f);
-    fBumpReqMsg = new plRenderRequestMsg(GetKey(), fBumpReq);
 
     IAddFixedVertexShader(mat, numUVWs);
     IAddFixedPixelShader(mat);
@@ -3036,6 +3040,7 @@ void plWaveSet7::IUpdateDecVShader(int t, plPipeline* pipe)
             hsVector3 camToCen(&envCenter, &worldCam);
             float G = camToCen.MagnitudeSquared() - envRadius * envRadius;
             shader->SetVectorW(plWaveDecVS::kEnvAdjust, camToCen, G);
+            shader->SetVectorW(plWaveDecVS::kEnvSphereWorld, envCenter, envRadius * envRadius);
 
         }
 
@@ -3237,6 +3242,7 @@ void plWaveSet7::IUpdateFixedVShader(plPipeline* pipe, const hsMatrix44& l2w, co
         hsVector3 camToCen(&envCenter, &worldCam);
         float G = camToCen.MagnitudeSquared() - envRadius * envRadius;
         fFixedVShader->SetVectorW(plFixedVS7::kEnvAdjust, camToCen, G);
+        fFixedVShader->SetVectorW(plFixedVS7::kEnvSphereWorld, envCenter, envRadius * envRadius);
 
         float texScale = 1.f / State().fRippleScale;
 
