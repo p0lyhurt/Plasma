@@ -101,7 +101,7 @@ class xForcedViewCamera(ptModifier):
         PtDebugPrint(f"xForcedViewCamera.OnGUINotify id={id}, event={event} control=", control, level=kDebugDumpLevel)
         if event == kDialogLoaded:
             # if the dialog was just loaded then show it
-            control.show()
+            PtShowDialog(Vignette.value, True)
 
     def OnControlKeyEvent(self, controlKey, activeFlag):
         """
@@ -141,7 +141,7 @@ class xForcedViewCamera(ptModifier):
         if Vignette.value:
             PtLoadDialog(Vignette.value, self.key)
             if PtIsDialogLoaded(Vignette.value):
-                PtShowDialog(Vignette.value)
+                PtShowDialog(Vignette.value, True)
 
         # Get control key events
         PtEnableControlKeyEvents(self.key)

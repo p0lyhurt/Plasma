@@ -599,7 +599,9 @@ class xAvatarCustomization(ptModifier):
         if not InAvatarCloset and not AvatarChange:
             if PtIsDialogLoaded(kCalibrationDialogName):
                 PtLoadDialog(kCalibrationDialogName,self.key)
-                PtShowDialog(kCalibrationDialogName)
+                calibration = PtGetDialogFromString(kCalibrationDialogName)
+                calibration.setVRPresentation("anchored")
+                calibration.show()
             # show the ava dialog later
             PtLoadDialog(kAvCustDialogName,self.key)
         else:
@@ -1370,7 +1372,7 @@ class xAvatarCustomization(ptModifier):
         PtDisableAvatarCursorFade()
 
         AvCustGUI.dialog.getControlModFromTag(kAvatarSwitchID).hide()
-        AvCustGUI.dialog.show()
+        PtShowDialog(kAvCustDialogName, True)
         PtDisableAvatarJump()
         self.ILocalizeStaticText()
 

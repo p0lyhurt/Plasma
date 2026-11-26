@@ -61,8 +61,8 @@ PageNumber = ptAttribInt(2, "Yeesha Page Number")
 kDialogName = "YeeshaPageGUI"
 kLayerName = "YeeshaPageSketch"
 
-kYeeshaPage = 201 # GUI element for the sketch
-kYeeshaPageHide = [208] # GUI elements to be hidden. 208 is for cleft imager page
+kYeeshaPage = 201 # GUI element for the shared sketch
+kLegacyPageButtons = range(200, 299)
 kYeeshaPageCancel = 299
 
 class xYeeshaPages(ptModifier):
@@ -71,6 +71,7 @@ class xYeeshaPages(ptModifier):
         self.id = 5225
         version = 6
         self.version = version
+        self._collectButtonTag = None
         PtDebugPrint("__init__xYeeshaPages v.", version)
 
 
@@ -108,7 +109,7 @@ class xYeeshaPages(ptModifier):
         if isinstance(control,ptGUIControlButton):
             btnID = control.getTagID()
 
-        if event == 2 and btnID == kYeeshaPage:
+        if event == kAction and btnID == self._collectButtonTag:
             PtDebugPrint("xYeeshaPages.OnGUINotify():\tPicked up page number: ", PageNumber.value)
             PtHideDialog(kDialogName)
             
@@ -152,21 +153,25 @@ class xYeeshaPages(ptModifier):
             else:
                 PtDebugPrint("xYeeshaPages: Error trying to access the Chronicle psnlSDL. psnlSDL = %s" % ( psnlSDL))
 
-        elif event == 2 and btnID == kYeeshaPageCancel:
+        elif event == kAction and btnID == kYeeshaPageCancel:
             PtHideDialog(kDialogName)
 
 
     def IDrawLinkPanel(self):
         mydialog = PtGetDialogFromString(kDialogName)
-        for x in kYeeshaPageHide:
+        layer = PtFindLayer(kLayerName, "GUI", kDialogName)
+        self._collectButtonTag = kYeeshaPage if layer else 200 + PageNumber.value
+        for tag in kLegacyPageButtons:
             try:
-                ctrl = mydialog.getControlModFromTag(x)
+                ctrl = mydialog.getControlModFromTag(tag)
             except KeyError:
                 continue
+            if tag == self._collectButtonTag:
+                ctrl.show()
             else:
                 ctrl.hide()
 
-        if image_name := YeeshaPages.get(PageNumber.value):
-            if image := PtFindImage(image_name):
-                if layer := PtFindLayer(kLayerName, "GUI", kDialogName):
+        if layer:
+            if image_name := YeeshaPages.get(PageNumber.value):
+                if image := PtFindImage(image_name):
                     layer.setTexture(image[0])

@@ -267,7 +267,7 @@ class kdshTreeRings(ptModifier):
             PtDebugPrint("GUI Notify id=%d, event=%d control=" % (id,event),control)
             # if the dialog was just loaded then show it
             #~ control.show()
-            PtShowDialog("kdshScope0" + str(ScopeNumber.value))
+            PtShowDialog("kdshScope0" + str(ScopeNumber.value), True)
             PtDebugPrint("kdshTreeRings: Showing scope dialog ", ("kdshScope0" + str(ScopeNumber.value)))
             
         btnID = 0
@@ -359,7 +359,7 @@ class kdshTreeRings(ptModifier):
         virtCam.save(Camera.sceneobject.getKey())
         
         # show the cockpit
-        PtShowDialog("kdshScope0" + str(ScopeNumber.value))
+        PtShowDialog("kdshScope0" + str(ScopeNumber.value), True)
         #~ PtDebugPrint("kdshTreeRings: Showing scope dialog ", ("kdshScope0" + str(ScopeNumber.value)))
 
 

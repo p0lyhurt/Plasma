@@ -107,6 +107,7 @@ kStartKIAlert = 59      # start the KI alert
 kUpdatePelletScore = 60 # Updates the pellet score
 kFriendInviteSent = 61  # Result of friend invite received
 kRegisterImager = 62    # Imagers send to register themselves with the KI
+kVRCaptureGZMarker = 63
 
 # kUpgradeKILevel and kDowngradeKILevel levels
 #kNanoKI = 0 Unused KI level.

@@ -92,7 +92,7 @@ class clftRS(ptModifier):
         PtDebugPrint("GUI Notify id=%d, event=%d control=" % (id,event),control,level=kDebugDumpLevel)
         if event == kDialogLoaded:
             # if the dialog was just loaded then show it
-            control.show()
+            PtShowDialog(Vignette.value, True)
 
     def OnControlKeyEvent(self,controlKey,activeFlag):
         if controlKey == PlasmaControlKeys.kKeyExitMode:
@@ -122,7 +122,7 @@ class clftRS(ptModifier):
         if Vignette.value:
             PtLoadDialog(Vignette.value,self.key)
             if ( PtIsDialogLoaded(Vignette.value) ):
-                PtShowDialog(Vignette.value)
+                PtShowDialog(Vignette.value, True)
         # get control key events
         PtEnableControlKeyEvents(self.key)
 

@@ -208,7 +208,7 @@ class tldnVaporScope(ptModifier):
         #PtDebugPrint("tldnVaporScope:GUINotify id=%d, event=%d control=" % (id,event),control,level=kDebugDumpLevel)
         if event == kDialogLoaded:
             # if the dialog was just loaded then show it
-            control.show()
+            PtShowDialog(Vignette.value, True)
         elif event == kShowHide:
             if control.isEnabled():
                 # get the FOV and set the Zoom slider
@@ -373,7 +373,7 @@ class tldnVaporScope(ptModifier):
         if Vignette.value:
             PtLoadDialog(Vignette.value,self.key, "Teledahn")
             if ( PtIsDialogLoaded(Vignette.value) ):
-                PtShowDialog(Vignette.value)
+                PtShowDialog(Vignette.value, True)
         # get control key events
         PtEnableControlKeyEvents(self.key)
 

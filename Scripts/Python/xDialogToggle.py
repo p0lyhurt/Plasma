@@ -135,6 +135,7 @@ class xDialogToggle(ptModifier):
         Activate.disable() # disable the activator
         PtLoadDialog(Vignette.value,self.key,self.IGetAgeFilename())
         if ( PtIsDialogLoaded(Vignette.value) ):
+            PtGetDialogFromString(Vignette.value).setVRPresentation("anchored")
             PtShowDialog(Vignette.value)
             PtDebugPrint("dialog: %s goes up" % Vignette.value)
         # get control key events

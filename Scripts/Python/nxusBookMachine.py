@@ -724,7 +724,7 @@ class nxusBookMachine(ptModifier):
         virtCam.save(camMachineOps.sceneobject.getKey())
         avatar.draw.disable()
         if PtIsDialogLoaded(kNexusDialogName):
-            NexusGUI.dialog.show()
+            PtShowDialog(kNexusDialogName, False, "NexusScreenBG")
             respGUIOn.run(self.key)
             self.guiState = kWaitingOnGUIAnim
         else:

@@ -53,7 +53,6 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include <cwchar>
 
 #include "HeadSpin.h"
-#include "hsGDeviceRef.h"
 #include "plgDispatch.h"
 #include "hsResMgr.h"
 #include "pcSmallRect.h"
@@ -1011,8 +1010,7 @@ void pfBookData::IFinishTriggeredFlip(bool wasBackwards)
         if ( turnFront->IsValid() && right->IsValid() )
         {
             memcpy(right->GetImage(), turnFront->GetImage(), right->GetLevelSize(0));
-            if (right->GetDeviceRef() != nullptr)
-                right->GetDeviceRef()->SetDirty(true);
+            right->FlushToHost();
         }
         // we are going to attempt to re-render the left-hand page
         // sometimes, the book stutters on a page flip and screws up the book
@@ -1033,8 +1031,7 @@ void pfBookData::IFinishTriggeredFlip(bool wasBackwards)
         if ( turnBack->IsValid() && left->IsValid() )
         {
             memcpy(left->GetImage(), turnBack->GetImage(), left->GetLevelSize(0));
-            if (left->GetDeviceRef() != nullptr)
-                left->GetDeviceRef()->SetDirty(true);
+            left->FlushToHost();
         }
         // we are going to attempt to re-render the right-hand page
         // sometimes, the book stutters on a page flip and screws up the book
@@ -1339,7 +1336,9 @@ void    pfJournalBook::Show( bool startOpened /*= false */)
 
 void    pfJournalBook::IFinishShow( bool startOpened )
 {
-    fBookGUIs[fCurBookGUI]->Dialog()->Show();
+    auto* dialog = fBookGUIs[fCurBookGUI]->Dialog();
+    dialog->SetPresentation(pfGUIDialogMod::Presentation::Anchored);
+    dialog->Show();
 
     fAreWeShowing = true;
 
@@ -1530,8 +1529,7 @@ void    pfJournalBook::NextPage()
         if ( turnFront->IsValid() && right->IsValid() )
         {
             memcpy( turnFront->GetImage(), right->GetImage(), right->GetLevelSize( 0 ) );
-            if (turnFront->GetDeviceRef() != nullptr)
-                turnFront->GetDeviceRef()->SetDirty( true );
+            turnFront->FlushToHost();
         }
         // copy the videos over
         IMoveMovies( fBookGUIs[fCurBookGUI]->PageMaterial(pfBookData::kRightPage), fBookGUIs[fCurBookGUI]->PageMaterial(pfBookData::kTurnFrontPage) );
@@ -1598,8 +1596,7 @@ void    pfJournalBook::PreviousPage()
         if ( turnBack->IsValid() && left->IsValid() )
         {
             memcpy( turnBack->GetImage(), left->GetImage(), left->GetLevelSize( 0 ) );
-            if (turnBack->GetDeviceRef() != nullptr)
-                turnBack->GetDeviceRef()->SetDirty( true );
+            turnBack->FlushToHost();
         }
         // copy the videos over
         IMoveMovies( fBookGUIs[fCurBookGUI]->PageMaterial(pfBookData::kLeftPage), fBookGUIs[fCurBookGUI]->PageMaterial(pfBookData::kTurnBackPage) );
@@ -1761,8 +1758,7 @@ void    pfJournalBook::IFlipToAnchor(const ST::string& anchor)
         plDynamicTextMap* left = fBookGUIs[fCurBookGUI]->GetDTMap(pfJournalDlgProc::kTagLeftDTMap);
         if (turnBack->IsValid() && left->IsValid()) {
             memcpy(turnBack->GetImage(), left->GetImage(), left->GetLevelSize(0));
-            if (turnBack->GetDeviceRef() != nullptr)
-                turnBack->GetDeviceRef()->SetDirty(true);
+            turnBack->FlushToHost();
         }
         // copy the videos over
         IMoveMovies(fBookGUIs[fCurBookGUI]->PageMaterial(pfBookData::kLeftPage), fBookGUIs[fCurBookGUI]->PageMaterial(pfBookData::kTurnBackPage));
@@ -1788,8 +1784,7 @@ void    pfJournalBook::IFlipToAnchor(const ST::string& anchor)
         plDynamicTextMap* right = fBookGUIs[fCurBookGUI]->GetDTMap(pfJournalDlgProc::kTagRightDTMap);
         if (turnFront->IsValid() && right->IsValid()) {
             memcpy(turnFront->GetImage(), right->GetImage(), right->GetLevelSize(0));
-            if (turnFront->GetDeviceRef() != nullptr)
-                turnFront->GetDeviceRef()->SetDirty(true);
+            turnFront->FlushToHost();
         }
         // copy the videos over
         IMoveMovies(fBookGUIs[fCurBookGUI]->PageMaterial(pfBookData::kRightPage), fBookGUIs[fCurBookGUI]->PageMaterial(pfBookData::kTurnFrontPage));

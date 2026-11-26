@@ -549,7 +549,7 @@ class tldnPwrTwrPeriscope(ptResponder):
         if Vignette.value:
             PtLoadDialog(Vignette.value,self.key, "Teledahn")
             if ( PtIsDialogLoaded(Vignette.value) ):
-                PtShowDialog(Vignette.value)
+                PtShowDialog(Vignette.value, True)
         # get control key events
         PtEnableControlKeyEvents(self.key)
         PtDebugPrint("tldnPwrTwrPeriscope.IEngageTelescope():\tentering telescope...left=%f,up=%f,top=%d,btm=%d" % (scopeSpdLeft,scopeSpdUp,boolScopeAtTop,boolScopeAtBtm))

@@ -550,7 +550,7 @@ class ercaOvenScope(ptModifier):
 
                 PtLoadDialog(Vignette.value,self.key)
                 if ( PtIsDialogLoaded(Vignette.value) ):
-                    PtShowDialog(Vignette.value)
+                    PtShowDialog(Vignette.value, True)
 
         else:
             WasPowered = 0
@@ -559,7 +559,7 @@ class ercaOvenScope(ptModifier):
             if VignetteBad.value:
                 PtLoadDialog(VignetteBad.value,self.key)
                 if ( PtIsDialogLoaded(VignetteBad.value) ):
-                    PtShowDialog(VignetteBad.value)
+                    PtShowDialog(VignetteBad.value, True)
         
         # get control key events
         PtEnableControlKeyEvents(self.key)

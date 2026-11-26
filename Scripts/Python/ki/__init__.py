@@ -158,6 +158,7 @@ class xKI(ptModifier):
         self.onlyAllowBuddiesOnRequest = False
         self.takingAPicture = False
         self.waitingForAnimation = False
+        self.showVRMiniAfterClose = False
 
         # Transparency settings.
         self.originalForeAlpha = 1.0
@@ -570,6 +571,15 @@ class xKI(ptModifier):
                 self.waitingForAnimation = False
                 toggleCB = ptGUIControlCheckBox(KIMini.dialog.getControlFromTag(kGUI.miniToggleBtnID))
                 toggleCB.enable()
+                if self.showVRMiniAfterClose:
+                    self.showVRMiniAfterClose = False
+                    if not self.KIDisabled:
+                        self.chatMgr.ClearBBMini(0)
+                        KIMini.dialog.setVRPresentation("independentPanel")
+                        KIMini.dialog.show()
+                        dragbar = ptGUIControlDragBar(KIMini.dialog.getControlFromTag(kGUI.miniDragBar))
+                        dragbar.unanchor()
+                        self.ResetFadeState()
         if ID == KIMarkerGameGUIClose.id:
             PtHideDialog("KIMiniMarkers")
         if ID == KIJalakGUIClose.id:
@@ -615,6 +625,13 @@ class xKI(ptModifier):
     def OnGUINotify(self, ID, control, event):
 
         PtDebugPrint("xKI.OnGUINotify(): ID = {}, event = {}, control = {}.".format(ID, event, control), level=kDebugDumpLevel)
+        if event == kDialogLoaded:
+            if ID == BigKI.id:
+                BigKI.dialog.setVRPresentation("avatarPanel")
+            elif ID == KIMini.id:
+                KIMini.dialog.setVRPresentation("panelCompanion")
+            elif ID in (KIBlackbar.id, KIMicroBlackbar.id, KIMicro.id, KINanoBlackBar.id, NewItemAlert.id):
+                control.setVRPresentation("hidden")
         if ID == KIBlackbar.id:
             self.ProcessNotifyBlackbar(control, event)
         elif ID == KIMicroBlackbar.id:
@@ -791,6 +808,10 @@ class xKI(ptModifier):
             self.UpdatePelletScore()
             self.AlertKIStart()
         elif command == kMiniBigKIToggle:
+            if value and self.KILevel > kMicroKI and not self.KIDisabled and not self.waitingForAnimation:
+                self.showVRMiniAfterClose = BigKI.dialog.isEnabled()
+                if not self.showVRMiniAfterClose and not KIMini.dialog.isEnabled():
+                    KIMini.dialog.show()
             self.ToggleKISize()
         elif command == kKIPutAway:
             self.ToggleMiniKI()
@@ -952,6 +973,9 @@ class xKI(ptModifier):
             NewItemAlert.dialog.hide()
             KIAlert = ptGUIControlButton(NewItemAlert.dialog.getControlFromTag(kAlertKIAlert))
             KIAlert.hide()
+        elif command == kVRCaptureGZMarker:
+            if self.gGZMarkerInRange and value == self.gGZMarkerInRange:
+                self.CaptureGZMarker(vr=True)
 
         #~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~#
         # User-created Marker Games messages #
@@ -1815,7 +1839,7 @@ class xKI(ptModifier):
                 vault.addChronicleEntry(kChronicleGZGames, kChronicleGZGamesType, upString)
 
     ## Register a captured GZ marker.
-    def CaptureGZMarker(self):
+    def CaptureGZMarker(self, vr=False):
 
         if self.gGZPlaying and self.gMarkerToGetNumber > self.gMarkerGottenNumber:
             # Set the marker status to "captured" in the Chronicle.
@@ -1849,7 +1873,8 @@ class xKI(ptModifier):
             else:
                 PtDebugPrint("xKI.CaptureGZMarker(): No Chronicle entry found.")
                 return
-            # Start building the notify message to go back to the orignator.
+            captured = self.gGZMarkerInRange
+            # Start building the notify message to go back to the originator.
             if self.gGZMarkerInRangeRepy is not None:
                 note = ptNotify(self.key)
                 note.clearReceivers()
@@ -1861,6 +1886,10 @@ class xKI(ptModifier):
                 note.send()
             self.gGZMarkerInRangeRepy = None
             self.gGZMarkerInRange = 0
+            if vr:
+                self.RefreshMiniKIMarkerDisplay()
+                # A negative serial acknowledges a successful capture to the VR client.
+                PtSendKIMessageInt(kVRCaptureGZMarker, -captured)
 
     #~~~~~~~~~~~~~~#
     # Marker Games #
@@ -2121,7 +2150,8 @@ class xKI(ptModifier):
                 PtDebugPrint("xKI.JalakGUIToggle(): Aborting request for Jalak GUI: user does not have the KI.", level=kDebugDumpLevel)
                 return
             self.jalakGUIState = True
-            PtShowDialog("jalakControlPanel")
+            KIJalakGUIDialog.dialog.setVRPresentation("independentPanel")
+            KIJalakGUIDialog.dialog.show()
             KIJalakGUIOpen.run(self.key, netPropagate=0)
 
     ## Activate or deactivate all the buttons in the Jalak GUI.
@@ -5587,6 +5617,8 @@ class xKI(ptModifier):
     # various buttons on it. It also takes care of the floating player list.
     def ProcessNotifyMini(self, control, event):
 
+        if event == kShowHide and not control.isEnabled():
+            KIMini.dialog.setVRPresentation("panelCompanion")
         if event == kDialogLoaded:
             chatArea = xGUILinkHandler(ptGUIControlMultiLineEdit(KIMini.dialog.getControlFromTag(kGUI.ChatDisplayArea)))
             chatArea.linkColor = kColors.ChatMessageURL
