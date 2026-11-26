@@ -133,6 +133,7 @@ public:
     void SetFocus(pyKey& gcKey);
     void NoFocus();
     void Show();
+    bool SetVRPresentation(const ST::string& mode);
     void ShowNoReset();
     void Hide();
     PyObject* GetControlFromTag(uint32_t tagID); // returns pyKey

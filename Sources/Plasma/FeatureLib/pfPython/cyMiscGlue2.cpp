@@ -496,15 +496,22 @@ PYTHON_GLOBAL_METHOD_DEFINITION(PtIsDialogLoaded, args, "Params: dialogName\nTes
     PYTHON_RETURN_BOOL(cyMisc::IsDialogLoaded(dialogName));
 }
 
-PYTHON_GLOBAL_METHOD_DEFINITION(PtShowDialog, args, "Params: dialogName\nShow a GUI dialog by name (does not load dialog)")
+PYTHON_GLOBAL_METHOD_DEFINITION(PtShowDialog, args, "Params: dialogName, cameraView=False, worldBackdrop=''\n"
+    "Show a loaded GUI dialog. For VR, cameraView pairs it with the authored scene camera, "
+    "and worldBackdrop identifies the scene object used as its surface.")
 {
     ST::string dialogName;
-    if (!PyArg_ParseTuple(args, "O&", PyUnicode_STStringConverter, &dialogName))
+    ST::string worldBackdrop;
+    int cameraView = 0;
+    if (!PyArg_ParseTuple(args, "O&|pO&:PtShowDialog", PyUnicode_STStringConverter, &dialogName,
+                          &cameraView, PyUnicode_STStringConverter, &worldBackdrop))
+        PYTHON_RETURN_ERROR;
+    if (cameraView && !worldBackdrop.empty())
     {
-        PyErr_SetString(PyExc_TypeError, "PtShowDialog expects a string");
+        PyErr_SetString(PyExc_ValueError, "PtShowDialog requires either a camera view or a world backdrop");
         PYTHON_RETURN_ERROR;
     }
-    cyMisc::ShowDialog(dialogName);
+    cyMisc::ShowDialog(dialogName, cameraView != 0, worldBackdrop);
     PYTHON_RETURN_NONE;
 }
 

@@ -808,11 +808,11 @@ bool cyMisc::IsDialogLoaded(const ST::string& name)
 //
 //  PURPOSE    : Show or Hide a dialog by name
 //
-void cyMisc::ShowDialog(const ST::string& name)
+void cyMisc::ShowDialog(const ST::string& name, bool cameraView, const ST::string& worldBackdrop)
 {
     pfGameGUIMgr    *mgr = pfGameGUIMgr::GetInstance();
     if ( mgr )
-        mgr->ShowDialog(name);
+        mgr->ShowDialog(name, cameraView, worldBackdrop);
 }
 void cyMisc::HideDialog(const ST::string& name)
 {

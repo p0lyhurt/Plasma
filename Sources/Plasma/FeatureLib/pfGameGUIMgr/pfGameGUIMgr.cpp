@@ -175,7 +175,7 @@ bool    pfGameGUIMgr::MsgReceive( plMessage* pMsg )
         if( guiMsg->GetCommand() == pfGameGUIMsg::kLoadDialog )
             LoadDialog(guiMsg->GetString(), nullptr, guiMsg->GetAge());
         else if( guiMsg->GetCommand() == pfGameGUIMsg::kShowDialog )
-            IShowDialog(guiMsg->GetString());
+            ShowDialog(guiMsg->GetString());
         else if( guiMsg->GetCommand() == pfGameGUIMsg::kHideDialog )
             IHideDialog(guiMsg->GetString());
 
@@ -302,14 +302,18 @@ void    pfGameGUIMgr::LoadDialog(const ST::string& name, plKey recvrKey, const S
     msg->Send();
 }
 
-//// IShowDialog /////////////////////////////////////////////////////////////
+//// ShowDialog //////////////////////////////////////////////////////////////
 
-void    pfGameGUIMgr::IShowDialog( const ST::string& name )
+void pfGameGUIMgr::ShowDialog(const ST::string& name, bool cameraView, const ST::string& worldBackdrop)
 {
     for (pfGUIDialogMod* dialog : fDialogs)
     {
         if (dialog->GetName().compare_i(name) == 0)
         {
+            using Presentation = pfGUIDialogMod::Presentation;
+            const auto presentation = cameraView ? Presentation::Camera :
+                worldBackdrop.empty() ? Presentation::Default : Presentation::World;
+            dialog->SetPresentation(presentation, worldBackdrop);
             ShowDialog(dialog);
             dialog->RefreshAllControls();
             break;

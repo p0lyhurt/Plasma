@@ -303,6 +303,18 @@ PYTHON_METHOD_DEFINITION(ptGUIDialog, setFontSize, args)
 PYTHON_BASIC_METHOD_DEFINITION(ptGUIDialog, updateAllBounds, UpdateAllBounds)
 PYTHON_BASIC_METHOD_DEFINITION(ptGUIDialog, refreshAllControls, RefreshAllControls)
 
+PYTHON_METHOD_DEFINITION(ptGUIDialog, setVRPresentation, args)
+{
+    ST::string mode;
+    if (!PyArg_ParseTuple(args, "O&:setVRPresentation", PyUnicode_STStringConverter, &mode))
+        PYTHON_RETURN_ERROR;
+    if (!self->fThis->SetVRPresentation(mode)) {
+        PyErr_SetString(PyExc_ValueError, "Expected anchored, avatarPanel, panelCompanion, independentPanel or hidden");
+        PYTHON_RETURN_ERROR;
+    }
+    PYTHON_RETURN_NONE;
+}
+
 PYTHON_START_METHODS_TABLE(ptGUIDialog)
     PYTHON_METHOD_NOARGS(ptGUIDialog, getKey, "Returns this dialog's ptKey"),
     PYTHON_METHOD_NOARGS(ptGUIDialog, getTagID, "Returns this dialog's tag ID"),
@@ -317,6 +329,7 @@ PYTHON_START_METHODS_TABLE(ptGUIDialog)
     PYTHON_METHOD(ptGUIDialog, setFocus, "Params: ctrlKey\nSets the control that has input focus"),
     PYTHON_BASIC_METHOD(ptGUIDialog, noFocus, "Makes sure no control has input focus"),
     PYTHON_BASIC_METHOD(ptGUIDialog, show, "Shows the dialog"),
+    PYTHON_METHOD(ptGUIDialog, setVRPresentation, "Params: mode\nSet the dialog's presentation in VR"),
     PYTHON_BASIC_METHOD(ptGUIDialog, showNoReset, "Show dialog without resetting clickables"),
     PYTHON_BASIC_METHOD(ptGUIDialog, hide, "Hides the dialog"),
     PYTHON_METHOD(ptGUIDialog, getControlFromTag, "Params: tagID\nReturns the ptKey of the control with the specified tag ID"),

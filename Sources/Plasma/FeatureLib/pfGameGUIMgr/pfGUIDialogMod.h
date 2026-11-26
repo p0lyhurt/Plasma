@@ -64,8 +64,13 @@ class plPostEffectMod;
 
 class pfGUIDialogMod : public plSingleModifier
 {
+    public:
+        enum class Presentation { Default, Anchored, Camera, World, AvatarPanel, PanelCompanion, Hidden, IndependentPanel };
+
     private:
         pfGUIDialogMod  *fNext, **fPrevPtr;
+        Presentation fPresentation = Presentation::Default;
+        ST::string fWorldBackdrop;
 
     protected:
 
@@ -182,6 +187,13 @@ class pfGUIDialogMod : public plSingleModifier
         pfGUIControlMod *GetFocus() { return fFocusCtrl; }
 
         pfGUIDialogMod  *GetNext() { return fNext; }
+        Presentation GetPresentation() const { return fPresentation; }
+        const ST::string& GetWorldBackdrop() const { return fWorldBackdrop; }
+        void SetPresentation(Presentation presentation, const ST::string& worldBackdrop = {})
+        {
+            fPresentation = presentation;
+            fWorldBackdrop = worldBackdrop;
+        }
         uint32_t          GetTagID() const { return fTagID; }
         pfGUIControlMod *GetControlFromTag( uint32_t tagID ) const;
 

@@ -367,7 +367,7 @@ public:
     //
     //  PURPOSE    : Show or Hide a dialog by name
     //
-    static void ShowDialog(const ST::string& name);
+    static void ShowDialog(const ST::string& name, bool cameraView, const ST::string& worldBackdrop);
     static void HideDialog(const ST::string& name);
 
     /////////////////////////////////////////////////////////////////////////////

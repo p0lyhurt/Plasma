@@ -160,7 +160,6 @@ class pfGameGUIMgr : public hsKeyedObject
         // LoadDialog adds an entry and MsgReceive removes it
         std::vector<pfDialogNameSetKey *>  fDialogToSetKeyOf;
 
-        void    IShowDialog( const ST::string& name );
         void    IHideDialog( const ST::string& name );
 
         void    IAddDlgToList( hsKeyedObject *obj );
@@ -197,7 +196,8 @@ class pfGameGUIMgr : public hsKeyedObject
         bool    MsgReceive(plMessage* pMsg) override;
 
         void    LoadDialog(const ST::string& name, plKey recvrKey = {}, const ST::string& ageName = ST_LITERAL("GUI"));
-        void    ShowDialog( const ST::string& name ) { IShowDialog(name); }
+        void    ShowDialog(const ST::string& name, bool cameraView = false, const ST::string& worldBackdrop = {});
+        pfGUIDialogMod* GetActiveDialogs() const { return fActiveDialogs; }
         void    HideDialog( const ST::string&  name ) { IHideDialog(name); }
         void    UnloadDialog( const ST::string& name );
         void    UnloadDialog( pfGUIDialogMod *dlg );

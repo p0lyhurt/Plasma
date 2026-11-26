@@ -559,6 +559,28 @@ void pyGUIDialog::SetFontSize(uint32_t fontsize)
     }
 }
 
+bool pyGUIDialog::SetVRPresentation(const ST::string& mode)
+{
+    using Presentation = pfGUIDialogMod::Presentation;
+    Presentation presentation;
+    if (mode == "anchored")
+        presentation = Presentation::Anchored;
+    else if (mode == "avatarPanel")
+        presentation = Presentation::AvatarPanel;
+    else if (mode == "panelCompanion")
+        presentation = Presentation::PanelCompanion;
+    else if (mode == "independentPanel")
+        presentation = Presentation::IndependentPanel;
+    else if (mode == "hidden")
+        presentation = Presentation::Hidden;
+    else
+        return false;
+
+    if (auto* dialog = fGCkey ? pfGUIDialogMod::ConvertNoRef(fGCkey->ObjectIsLoaded()) : nullptr)
+        dialog->SetPresentation(presentation);
+    return true;
+}
+
 void pyGUIDialog::UpdateAllBounds()
 {
     if ( fGCkey )
