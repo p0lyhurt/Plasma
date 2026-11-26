@@ -118,15 +118,42 @@ void plPhysicalControllerCore::IncrementAngle(float deltaAngle)
     fLocalRotation.SetAngleAxis(angle, axis);
 }
 
+bool plPhysicalControllerCore::ApplyHeadingDelta(float deltaAngle)
+{
+    if (!IsEnabled() || (fFlags & kSeeking) || !fOwner)
+        return false;
+    auto* owner = plSceneObject::ConvertNoRef(fOwner->ObjectIsLoaded());
+    const auto* coords = owner ? owner->GetCoordinateInterface() : nullptr;
+    if (!coords || !fLastGlobalLoc.Compare(coords->GetLocalToWorld(), 0.0001f))
+        return false;
+
+    // Change facing without resetting the capsule's position or velocity.
+    const hsPoint3 position = fLastGlobalLoc.GetTranslate();
+    IncrementAngle(deltaAngle);
+    fLocalRotation.MakeMatrix(&fLastGlobalLoc);
+    if (const auto* subworld = GetSubworldCI())
+        fLastGlobalLoc = subworld->GetLocalToWorld() * fLastGlobalLoc;
+    fLastGlobalLoc.SetTranslate(&position);
+    ISendCorrectionMessages(true);
+    // Apply the new facing before physics reads the scene transform to build
+    // movement velocity or detect a warp. Some avatar transforms are delayed.
+    owner->FlushTransform();
+    return fLastGlobalLoc.Compare(coords->GetLocalToWorld(), 0.0001f);
+}
+
 void plPhysicalControllerCore::IApply(float delSecs)
 {
     fSimLength = delSecs;
+    fRoomScaleStepRan = true;
+    fRoomScaleStepConsumed = false;
 
     // Match controller to owner if transform has changed since the last frame
     plSceneObject* so = plSceneObject::ConvertNoRef(fOwner->ObjectIsLoaded());
     const hsMatrix44& l2w = so->GetCoordinateInterface()->GetLocalToWorld();
-    if (!fLastGlobalLoc.Compare(l2w, 0.0001f))
+    if (!fLastGlobalLoc.Compare(l2w, 0.0001f)) {
         SetGlobalLoc(l2w);
+        fRoomScaleDisplacement.Set(0.f, 0.f, 0.f);
+    }
 
     if (IsEnabled())
     {
@@ -142,9 +169,26 @@ void plPhysicalControllerCore::IApply(float delSecs)
 
         fMovementStrategy->Apply(delSecs);
     }
+    fRoomScaleDisplacement.Set(0.f, 0.f, 0.f);
 }
+
+hsVector3 plPhysicalControllerCore::ITakeRoomScaleDisplacement()
+{
+    if (fRoomScaleDisplacement.IsEmpty())
+        return { 0.f, 0.f, 0.f };
+
+    hsVector3 displacement = fRoomScaleDisplacement;
+    if (const auto* subworld = GetSubworldCI())
+        displacement = subworld->GetWorldToLocal() * displacement;
+    displacement.fZ = 0.f;
+    fRoomScaleStepConsumed = true;
+    return displacement;
+}
+
 void plPhysicalControllerCore::IUpdate(int numSubSteps, float alpha)
 {
+    fLastStepFraction = 1.f / static_cast<float>(numSubSteps);
+    fRoomScaleInterpolationRemaining = (1.f - alpha) * fLastStepFraction;
     if (IsEnabled())
     {
         // Update local position and acheived velocity
@@ -190,6 +234,7 @@ void plPhysicalControllerCore::IUpdate(int numSubSteps, float alpha)
 }
 void plPhysicalControllerCore::IUpdateNonPhysical(float alpha)
 {
+    fRoomScaleInterpolationRemaining = (1.f - alpha) * fLastStepFraction;
     // Update global location if owner transform hasn't changed.
     plSceneObject* so = plSceneObject::ConvertNoRef(fOwner->ObjectIsLoaded());
     const hsMatrix44& l2w = so->GetCoordinateInterface()->GetLocalToWorld();
@@ -462,6 +507,9 @@ void plWalkingStrategy::Apply(float delSecs)
         offset.Normalize();
         velocity += offset * 5.f;
     }
+
+    if (IsOnGround() && !IsControlledFlight() && !IsRiding() && !fController->IsSeeking())
+        velocity += fController->ITakeRoomScaleDisplacement() / delSecs;
 
     fController->SetPushingPhysical(nullptr);
     fController->SetFacingPushingPhysical(false);

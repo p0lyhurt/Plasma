@@ -98,6 +98,8 @@ class plTransitionMgr : public hsKeyedObject
         GETINTERFACE_ANY( plTransitionMgr, hsKeyedObject );
 
         void    Init();
+        float   GetScreenFadeOpacity() const;
+        bool    IsLinkFadeActive() const;
 
         bool MsgReceive(plMessage* msg) override;
 };

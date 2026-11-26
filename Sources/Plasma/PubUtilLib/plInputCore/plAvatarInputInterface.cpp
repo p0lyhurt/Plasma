@@ -641,6 +641,12 @@ void    plAvatarInputInterface::MissedInputEvent( plInputEventMsg *pMsg )
 
         if( IHasKeyControlFlag( binding.GetCode() ) && binding.GetCode() != B_CONTROL_ALWAYS_RUN )
         {
+            if (fExternalControlFlags.IsBitSet(binding.GetCode()))
+            {
+                IClearKeyControlFlag(binding.GetCode());
+                continue;
+            }
+
             plCtrlCmd *pCmd = new plCtrlCmd( this );
             pCmd->fControlCode = binding.GetCode();
             pCmd->fControlActivated = false;

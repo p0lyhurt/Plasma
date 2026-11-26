@@ -98,6 +98,35 @@ bool        plInputInterface::IOwnsControlCode( ControlEventCode code )
     return false;
 }
 
+bool plInputInterface::SetExternalControlState(ControlEventCode code, bool active, float pct)
+{
+    if (fMessageQueue == nullptr)
+        return false;
+    if (active && !IControlCodeEnabled(code))
+        return false;
+
+    const bool keyActive = fKeyControlFlags.IsBitSet(code);
+    const bool wasExternallyActive = fExternalControlFlags.IsBitSet(code);
+    if (active == wasExternallyActive)
+        return true;
+
+    const bool wasActive = keyActive || wasExternallyActive;
+    fExternalControlFlags.SetBit(code, active);
+    const bool isActive = keyActive || active;
+    if (wasActive == isActive)
+        return true;
+
+    plCtrlCmd* cmd = new plCtrlCmd(this);
+    cmd->fControlCode = code;
+    cmd->fControlActivated = isActive;
+    cmd->fPct = pct;
+    // Avatar movement state is synchronized by plArmatureMod after it accepts
+    // the control event; don't broadcast the input-manager message itself.
+    cmd->fNetPropagateToPlayers = false;
+    fMessageQueue->emplace_back(cmd);
+    return true;
+}
+
 //// IVerifyShiftKey /////////////////////////////////////////////////////////
 // special logic so the shift key can make everyone totally happy...
 
@@ -122,13 +151,15 @@ void plInputInterface::IDeactivateBinding(const plKeyBinding *binding)
 {
     if( !(binding->GetCodeFlags() & kControlFlagNoDeactivate) && !(binding->GetCodeFlags() & kControlFlagToggle) )
     {
-        plCtrlCmd *pCmd = new plCtrlCmd( this );
-        pCmd->fControlCode = binding->GetCode();
-        pCmd->fControlActivated = false;
-        pCmd->SetCmdString( binding->GetExtendedString() );
-        pCmd->fNetPropagateToPlayers = ( binding->GetCodeFlags() & kControlFlagNetPropagate ) ? true : false;
-    
-        fMessageQueue->emplace_back(pCmd);
+        const bool externallyActive = fExternalControlFlags.IsBitSet(binding->GetCode());
+        if (!externallyActive) {
+            plCtrlCmd *pCmd = new plCtrlCmd( this );
+            pCmd->fControlCode = binding->GetCode();
+            pCmd->fControlActivated = false;
+            pCmd->SetCmdString( binding->GetExtendedString() );
+            pCmd->fNetPropagateToPlayers = ( binding->GetCodeFlags() & kControlFlagNetPropagate ) ? true : false;
+            fMessageQueue->emplace_back(pCmd);
+        }
     }
     IClearKeyControlFlag(binding->GetCode());
 }
@@ -256,6 +287,7 @@ bool    plInputInterface::ProcessKeyBindings( plInputEventMsg *msg )
     }
 
     bool wasActive = IHasKeyControlFlag(binding->GetCode());
+    const bool externallyActive = fExternalControlFlags.IsBitSet(binding->GetCode());
 
     // Set or clear our flags, since we do that even if we don't send a message
     if ( !keyMsg->GetKeyChar() )
@@ -288,6 +320,12 @@ bool    plInputInterface::ProcessKeyBindings( plInputEventMsg *msg )
     // Still here? Only proces bound keys for KEYDOWNS.
     // We'll pretend to process CHARs so they don't get sent on...
     if ( keyMsg->GetKeyChar() )
+        return true;
+
+    // Keyboard and controller can hold the same semantic action. Emit only
+    // changes to their combined state so releasing one source doesn't cancel
+    // the other source's active movement.
+    if (externallyActive)
         return true;
 
     /// OK, generate the message to send

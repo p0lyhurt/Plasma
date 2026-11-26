@@ -1911,7 +1911,14 @@ void plArmatureMod::ICustomizeApplicator()
     }       
 }   
 
-const plSceneObject *plArmatureMod::GetClothingSO(uint8_t lod) const 
+bool plArmatureModBase::IsAttachedToObject() const
+{
+    const auto* avatar = GetTarget(0);
+    const auto* coords = avatar ? avatar->GetCoordinateInterface() : nullptr;
+    return coords && coords->GetParent();
+}
+
+const plSceneObject *plArmatureMod::GetClothingSO(uint8_t lod) const
 {
     if (fClothToSOMap.size() <= lod)
         return nullptr;

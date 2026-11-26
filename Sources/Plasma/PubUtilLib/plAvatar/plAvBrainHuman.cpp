@@ -652,6 +652,12 @@ void plAvBrainHuman::IdleOnly(bool instantOff)
         fBehaviors[i]->SetStrength(0, rate);
 }
 
+bool plAvBrainHuman::CanWalkRoomScale() const
+{
+    return fWalkingStrategy && fWalkingStrategy->IsOnGround() &&
+        !fWalkingStrategy->IsControlledFlight() && !fWalkingStrategy->IsRiding() && !IsRunningTask();
+}
+
 bool plAvBrainHuman::IsMovementZeroBlend()
 {
     for (size_t i = 0; i < fBehaviors.size(); i++)

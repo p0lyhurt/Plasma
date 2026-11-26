@@ -50,6 +50,7 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 
 #include "pnKeyedObject/hsKeyedObject.h"
 
+#include <optional>
 #include <vector>
 
 class plCameraModifier1;
@@ -143,6 +144,16 @@ public:
     plCameraModifier1* GetCurrentStackCamera();
     plCameraModifier1* GetTransitionCamera(){return fTransitionCamera;}
     bool Is1stPersonCamera();
+    bool HasScriptedCamera()
+    {
+        return fPythonOverride || HasFlags(kScriptsDisabled1st) || HasFlags(kScriptsForced3rd);
+    }
+    bool HasScriptedCameraOverride() const { return fPythonOverride != nullptr; }
+
+    // The tracking offset uses camera coordinates (right, up, forward).
+    void SetFirstPersonTracking(const std::optional<hsMatrix44>& offset);
+    void SetKeepFirstPersonForInteractions(bool keep) { fKeepFirstPersonForInteractions = keep; }
+    const std::optional<hsMatrix44>& GetFirstPersonTrackingOrigin() const { return fTrackingOrigin; }
 
     bool    HasMovementFlag(int f) { return fMoveFlags.IsBitSet(f); }
     void    SetMovementFlag(int f, bool on = true) { fMoveFlags.SetBit(f, on);} 
@@ -212,6 +223,9 @@ private:
     hsPoint3            fOutputPos;
     hsPoint3            fOutputPOA;
     hsVector3           fOutputUp;
+    std::optional<hsMatrix44> fTrackingOffset;
+    std::optional<hsMatrix44> fTrackingOrigin;
+    bool                fKeepFirstPersonForInteractions{ false };
     int                 fTransPos;
     plDebugInputInterface*  fCameraDriveInterface;
     FILE*               foutLog;

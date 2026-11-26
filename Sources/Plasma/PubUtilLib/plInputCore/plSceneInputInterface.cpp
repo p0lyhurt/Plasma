@@ -94,6 +94,7 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #define ID_FIND_CLICKABLE 2
 #define ID_FIND_LOCALPLAYER 3
 #define ID_FIND_WALKABLE_GROUND 4
+#define ID_FIND_CONTROLLER_CLICKABLE 5
 
 #define SHARE_FACING_TOLERANCE -0.70f       // 45 degrees
 
@@ -191,6 +192,7 @@ void plSceneInputInterface::ResetClickableState()
 {
     if (fLastClicked != nullptr)
         ISetLastClicked(nullptr, {});
+    fControllerClick = false;
 
     ClearClickableMap();
     fCurrentClickable = nullptr;
@@ -203,6 +205,9 @@ void plSceneInputInterface::ResetClickableState()
 
 bool plSceneInputInterface::IEval( double secs, float del, uint32_t dirty )
 {
+    if (fControllerAim)
+        return true;
+
     // this needs to always go no matter what...
     // ...unless we have cliclability disabled (as in the case of certain multistage behaviors)
     if (plMouseDevice::Instance()->GetCursorOpacity() > 0.f && !plMouseDevice::Instance()->GetHideCursor())
@@ -215,14 +220,18 @@ bool plSceneInputInterface::IEval( double secs, float del, uint32_t dirty )
     if (fFadedLocalAvatar)
         IHalfFadeAvatar(false);
     
-//  if (!fCurrClickIsAvatar)
-//      fCurrentCursor = SetCurrentCursorID(kNullCursor);
+    IUpdateClickableCursor();
+    return true;
+}
+
+void plSceneInputInterface::IUpdateClickableCursor()
+{
     // ping for possible cursor changes
-    for (clickableTest* pTest : fClickableMap)
+    for (size_t i = 0; i < fClickableMap.size(); ++i)
     {
         plFakeOutMsg *pMsg = new plFakeOutMsg;
         pMsg->SetSender( fManager->GetKey() );
-        pMsg->AddReceiver(pTest->key);
+        pMsg->AddReceiver(fClickableMap[i]->key);
         plgDispatch::MsgSend( pMsg );
     }
     // then see if we have any
@@ -235,6 +244,58 @@ bool plSceneInputInterface::IEval( double secs, float del, uint32_t dirty )
         else
             fCurrentCursor = SetCurrentCursorID(kCursorPoised);
     }
+}
+
+bool plSceneInputInterface::UpdateControllerAim(const hsPoint3& start, const hsPoint3& end,
+                                               bool triggerDown, bool triggerPressed,
+                                               hsPoint3& beamEnd, bool& canSelect)
+{
+    if (!IsEnabled() || !fClickability || fBookMode != kNotOffering || (fLastClicked && !fControllerClick)) {
+        ClearControllerAim();
+        return false;
+    }
+    if (!fControllerAim) {
+        ResetClickableState();
+        if (fFadedLocalAvatar)
+            IHalfFadeAvatar(false);
+        fControllerAim = true;
+    }
+
+    if (fControllerClick && !triggerDown) {
+        ISetLastClicked(nullptr, {});
+        fControllerClick = false;
+    }
+
+    // The LOS and cursor replies are dispatched here, outside input-message dispatch.
+    IRequestLOSCheck(start, end, ID_FIND_CONTROLLER_CLICKABLE);
+    IUpdateClickableCursor();
+    canSelect = fCurrentClickable && (fCurrentCursor == kCursorPoised || fCurrentCursor == kCursorClicked);
+    if (fCurrentClickable)
+        beamEnd = fCurrentClickPoint;
+    if (triggerPressed && canSelect && !fLastClicked) {
+        hsStatusMessageF("OpenXR interaction: selected {}.", fCurrentClickable->GetName());
+        fControllerClick = true;
+        ISetLastClicked(fCurrentClickable, fCurrentClickPoint);
+        if (fControllerClick)
+            fCurrentCursor = SetCurrentCursorID(kCursorClicked);
+    }
+    return true;
+}
+
+void plSceneInputInterface::ClearControllerAim()
+{
+    if (!fControllerAim)
+        return;
+    fControllerAim = false;
+    ResetClickableState();
+}
+
+bool plSceneInputInterface::GetScreenCursorHit(hsPoint3& point) const
+{
+    if (fControllerAim || !fCurrentClickable ||
+        (fCurrentCursor != kCursorPoised && fCurrentCursor != kCursorClicked))
+        return false;
+    point = fCurrentClickPoint;
     return true;
 }
 
@@ -245,9 +306,10 @@ bool    plSceneInputInterface::MsgReceive( plMessage *msg )
     plLOSHitMsg *pLOSMsg = plLOSHitMsg::ConvertNoRef( msg );
     if( pLOSMsg )
     {
-        if( pLOSMsg->fRequestID == ID_FIND_CLICKABLE )
+        const bool controller = pLOSMsg->fRequestID == ID_FIND_CONTROLLER_CLICKABLE;
+        if (controller || pLOSMsg->fRequestID == ID_FIND_CLICKABLE)
         {
-            if (!fClickability)
+            if (controller != fControllerAim || !fClickability)
                 return true;
             if( pLOSMsg->fObj )
             {
@@ -271,8 +333,11 @@ bool    plSceneInputInterface::MsgReceive( plMessage *msg )
                             if (pMod) // we found our list, stop here
                             {
                                 plLogicModBase* pLogicMod = (plLogicModBase*)pObj->GetModifierByType(plLogicModBase::Index());
-                                if (!pLogicMod)
+                                if (!pLogicMod) {
+                                    if (controller)
+                                        ResetClickableState();
                                     return true;
+                                }
 
                                 if (fCurrentClickable != pObj->GetKey())
                                 {   // is it the current clickable already?
@@ -295,6 +360,9 @@ bool    plSceneInputInterface::MsgReceive( plMessage *msg )
                             }
                         }
                         
+                        if (controller)
+                            continue;
+
                         // see if it is an avatar 
                         plArmatureMod* armMod = (plArmatureMod*)plArmatureMod::ConvertNoRef( pObj->GetModifier(i));
                         if (armMod)
@@ -908,16 +976,17 @@ void plSceneInputInterface::ILinkOffereeToAge()
 
 void    plSceneInputInterface::ISetLastClicked( plKey obj, hsPoint3 hitPoint )
 {
-    if (fBookMode != kNotOffering)
+    if (fBookMode != kNotOffering && (obj || !fControllerClick))
         return;
     
     if (fLastClicked != nullptr)
     {
+        const plKey previous = std::move(fLastClicked);
         // Send an "un-picked" message to it
         if( !fLastClickIsAvatar )
         {
             plPickedMsg *pPickedMsg = new plPickedMsg;
-            pPickedMsg->AddReceiver( fLastClicked );
+            pPickedMsg->AddReceiver(previous);
             pPickedMsg->fPicked = false;
             plgDispatch::MsgSend( pPickedMsg );
         }
@@ -1003,6 +1072,9 @@ bool plSceneInputInterface::InterpretInputEvent( plInputEventMsg *pMsg )
     plMouseEventMsg *mouseMsg = plMouseEventMsg::ConvertNoRef( pMsg );
     if (mouseMsg != nullptr)
     {
+        if (fControllerAim)
+            return false;
+
         // you're suspended when in this mode...
         if (fBookMode == kOfferLinkPending || fBookMode == kOfferAccepted)
             return true;
@@ -1159,9 +1231,14 @@ void    plSceneInputInterface::IRequestLOSCheck( float xPos, float yPos, int ID 
     view.Normalize();
     startPos = startPos + (view * 0.3f);
 
+    IRequestLOSCheck(startPos, endPos, ID);
+}
+
+void plSceneInputInterface::IRequestLOSCheck(const hsPoint3& startPos, const hsPoint3& endPos, int ID)
+{
     plLOSRequestMsg* pMsg;
     
-    if(ID == ID_FIND_CLICKABLE) {
+    if (ID == ID_FIND_CLICKABLE || ID == ID_FIND_CONTROLLER_CLICKABLE) {
         pMsg = new plLOSRequestMsg( fManager->GetKey(), startPos, endPos, plSimDefs::kLOSDBUIItems, plLOSRequestMsg::kTestClosest );
         pMsg->SetRequestName(ST_LITERAL("Scene Input Interface: Find Clickable"));
         pMsg->SetCullDB(plSimDefs::kLOSDBUIBlockers);
@@ -1178,8 +1255,10 @@ void    plSceneInputInterface::IRequestLOSCheck( float xPos, float yPos, int ID 
 
     plgDispatch::MsgSend( pMsg );
 
-    fLastStartPt = startPos;
-    fLastEndPt = endPos;
+    if (ID != ID_FIND_CONTROLLER_CLICKABLE) {
+        fLastStartPt = startPos;
+        fLastEndPt = endPos;
+    }
 }
         
 //// IWorldPosMovedSinceLastLOSCheck /////////////////////////////////////////

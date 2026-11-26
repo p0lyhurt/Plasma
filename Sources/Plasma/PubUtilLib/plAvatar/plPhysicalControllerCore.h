@@ -211,6 +211,17 @@ public:
     // Local rotation
     const hsQuat& GetLocalRotation() const { return fLocalRotation; }
     void IncrementAngle(float deltaAngle);
+    bool ApplyHeadingDelta(float deltaAngle);
+
+    // One-shot world-space displacement for the next walking simulation step.
+    void SetRoomScaleDisplacement(const hsVector3& displacement)
+    {
+        fRoomScaleDisplacement = displacement;
+        fRoomScaleStepRan = fRoomScaleStepConsumed = false;
+    }
+    bool RoomScaleStepRan() const { return fRoomScaleStepRan; }
+    bool RoomScaleStepConsumed() const { return fRoomScaleStepConsumed; }
+    float GetRoomScaleInterpolationRemaining() const { return fRoomScaleInterpolationRemaining; }
 
     /** Sets the controller's desired linear velocity in character space. */
     void SetLinearVelocity(const hsVector3& linearVel) { fLinearVelocity = linearVel; }
@@ -284,6 +295,16 @@ protected:
     hsVector3 fLinearVelocity;
     hsVector3 fAchievedLinearVelocity;
 
+private:
+    friend class plWalkingStrategy;
+    hsVector3 ITakeRoomScaleDisplacement();
+    hsVector3 fRoomScaleDisplacement{ 0.f, 0.f, 0.f };
+    float fLastStepFraction = 1.f;
+    float fRoomScaleInterpolationRemaining = 0.f;
+    bool fRoomScaleStepRan = false;
+    bool fRoomScaleStepConsumed = false;
+
+protected:
     plPhysical* fPushingPhysical;
     bool fFacingPushingPhysical;
 };

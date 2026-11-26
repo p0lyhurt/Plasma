@@ -81,6 +81,7 @@ public:
     void IsActor(bool isActor) {fIsActor = isActor;}
 
     bool IsMovementZeroBlend();
+    bool CanWalkRoomScale() const;
     void TurnToPoint(hsPoint3 point);   
     bool RunStandardBehaviors(double timeNow, float elapsed);
     void SetStartedTurning(double when);

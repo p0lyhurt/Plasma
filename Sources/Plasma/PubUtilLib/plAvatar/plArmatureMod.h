@@ -116,6 +116,7 @@ public:
     
     plMatrixDifferenceApp *GetRootAnimator() { return fRootAnimator; }
     plPhysicalControllerCore* GetController() const { return fController; }
+    bool IsAttachedToObject() const;
     plKey GetWorldKey() const;
     virtual bool ValidatePhysics();
     virtual bool ValidateMesh();

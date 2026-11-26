@@ -764,6 +764,12 @@ void plVirtualCam1::IUpdate()
 }
 
 
+void plVirtualCam1::SetFirstPersonTracking(const std::optional<hsMatrix44>& offset)
+{
+    fTrackingOffset = offset;
+    fTrackingOrigin.reset();
+}
+
 void plVirtualCam1::Output()
 {
     if (fFreezeCounter)
@@ -789,11 +795,25 @@ void plVirtualCam1::Output()
     }
     hsMatrix44 targetMatrix;
     hsMatrix44 inverse;
+    const bool trackHead = fTrackingOffset && Is1stPersonCamera();
     if (GetCurrentCamera())
     {   
         fOutputPos = GetCurrentCamera()->GetTargetPos();
         fOutputPOA = GetCurrentCamera()->GetTargetPOA();
-        AdjustForInput();
+        if (trackHead) {
+            // Use the same facing as the movement controller for the VR origin.
+            // The legacy point of attention can lag behind a tracked turn.
+            const auto* subject = GetCurrentCamera()->GetSubject();
+            const auto* coords = subject ? subject->GetCoordinateInterface() : nullptr;
+            if (coords) {
+                hsVector3 forward = coords->GetLocalToWorld().GetAxis(hsMatrix44::kView);
+                forward.fZ = 0.f;
+                if (forward.MagnitudeSquared() > 0.01f)
+                    fOutputPOA = fOutputPos + forward;
+            }
+        } else {
+            AdjustForInput();
+        }
     }
     else
     {
@@ -811,6 +831,15 @@ void plVirtualCam1::Output()
     fOutputUp = up;
     targetMatrix.MakeCamera(&fOutputPos,&fOutputPOA, &up);
     targetMatrix.GetInverse(&inverse);
+    if (trackHead)
+    {
+        fTrackingOrigin = inverse;
+        inverse = inverse * *fTrackingOffset;
+        inverse.GetInverse(&targetMatrix);
+        fOutputPos = inverse.GetTranslate();
+        fOutputPOA = fOutputPos + inverse * hsVector3(0.f, 0.f, 15.f);
+        fOutputUp = inverse * hsVector3(0.f, 1.f, 0.f);
+    }
     fPipe->SetWorldToCamera( targetMatrix, inverse );
     if (HasFlags(kSetFOV)) // are we changing the field of view?
         SetOutputFOV();
@@ -1161,6 +1190,11 @@ bool plVirtualCam1::MsgReceive(plMessage* msg)
         {
             if (pCam->GetTriggerer() && pCam->GetTriggerer() != plNetClientApp::GetInstance()->GetLocalPlayerKey())
                 return true;
+            if (fKeepFirstPersonForInteractions) {
+                const auto* avatar = plAvatarMgr::GetInstance()->GetLocalAvatar();
+                if (avatar && avatar->IsAttachedToObject())
+                    return true;
+            }
             {
                 plCameraModifier1* pCamMod = plCameraModifier1::ConvertNoRef(pCam->GetNewCam()->GetObjectPtr());
                 if (pCamMod)
@@ -1232,6 +1266,11 @@ bool plVirtualCam1::MsgReceive(plMessage* msg)
         {
             if (!pCam->HasBCastFlag(plMessage::kNetNonLocal))
             {
+                if (fKeepFirstPersonForInteractions) {
+                    const auto* avatar = plAvatarMgr::GetInstance()->GetLocalAvatar();
+                    if (avatar && avatar->IsAttachedToObject())
+                        return true;
+                }
                 // make sure it was locally sent
                 if (HasFlags(kFirstPersonAtLinkOut))
                 {
@@ -1252,7 +1291,7 @@ bool plVirtualCam1::MsgReceive(plMessage* msg)
         else
         if ( pCam->Cmd(plCameraMsg::kResponderSetThirdPerson))
         {
-            if (plVirtualCam1::StayInFirstPersonForever)
+            if (plVirtualCam1::StayInFirstPersonForever || (fKeepFirstPersonForInteractions && fFirstPersonOverride))
                 return true;
             
             if (HasFlags(kJustLinkedIn))

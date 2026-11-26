@@ -92,6 +92,19 @@ void    plTransitionMgr::Init()
     plgDispatch::Dispatch()->RegisterForExactType( plLinkEffectBCMsg::Index(), GetKey() );
 }
 
+float plTransitionMgr::GetScreenFadeOpacity() const
+{
+    if (!fEffectPlate || !fEffectPlate->IsVisible())
+        return 0.f;
+    return fEffectPlate->GetMaterial()->GetLayer(0)->GetOpacity();
+}
+
+bool plTransitionMgr::IsLinkFadeActive() const
+{
+    return (fCurrentEffect == kFadeOut || fCurrentEffect == kFadeIn) &&
+           fEffectPlate && fEffectPlate->IsVisible();
+}
+
 plTransitionMgr::~plTransitionMgr()
 {
     for (plEventCallbackMsg* callback : fCallbacks)

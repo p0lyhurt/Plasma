@@ -73,6 +73,9 @@ class plSceneInputInterface : public plInputInterface
     };
     protected:
         static plSceneInputInterface        *fInstance;
+
+        bool fControllerAim{ false };
+        bool fControllerClick{ false };
         
         uint32_t  fCurrentCursor;
         uint8_t   fButtonState;
@@ -111,6 +114,8 @@ class plSceneInputInterface : public plInputInterface
 
         
         void    IRequestLOSCheck( float xPos, float yPos, int ID );
+        void    IRequestLOSCheck(const hsPoint3& start, const hsPoint3& end, int id);
+        void    IUpdateClickableCursor();
         void    ISetLastClicked( plKey obj, hsPoint3 hitPoint );
         void    IHalfFadeAvatar(bool out);
 
@@ -141,6 +146,12 @@ class plSceneInputInterface : public plInputInterface
         void    Shutdown() override;
         
         void ResetClickableState() override;
+
+        bool UpdateControllerAim(const hsPoint3& start, const hsPoint3& end,
+                                 bool triggerDown, bool triggerPressed, hsPoint3& beamEnd,
+                                 bool& canSelect);
+        void ClearControllerAim();
+        bool GetScreenCursorHit(hsPoint3& point) const;
 
         plKey GetCurrMousedAvatar() const { if (fCurrClickIsAvatar) return fCurrentClickable; else return nullptr; }
         static plSceneInputInterface *GetInstance() { return fInstance; }

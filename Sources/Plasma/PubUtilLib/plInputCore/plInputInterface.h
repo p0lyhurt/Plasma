@@ -107,6 +107,7 @@ class plInputInterface : public hsRefCnt
         hsBitVector     fKeyControlFlags;
         hsBitVector     fKeyControlsFrom2ndKeyFlags;
         hsBitVector     fDisabledControls;
+        hsBitVector     fExternalControlFlags;
         bool            fEnabled;
 
         void        ISetMessageQueue(std::vector<plCtrlCmd *> *queue) { fMessageQueue = queue; }
@@ -208,6 +209,11 @@ class plInputInterface : public hsRefCnt
 
         // Non-virtual, can't override--processes an inputEventMsg to see if we can handle it via a key binding (if so, InterpretInputEvent won't be called)
         bool                ProcessKeyBindings( plInputEventMsg *keyMsg );
+
+        // Inject a sustained control from a non-keyboard input source while
+        // preserving controls that are also held by a keyboard binding.
+        bool                SetExternalControlState(ControlEventCode code, bool active,
+                                                    float pct = 1.f);
 
         void        SetEnabled( bool e ) { fEnabled = e; }
         bool        IsEnabled() const { return fEnabled; }
