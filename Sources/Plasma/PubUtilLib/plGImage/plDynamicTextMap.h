@@ -188,6 +188,7 @@ class plDynamicTextMap : public plMipmap
 
         uint32_t  GetVisibleWidth() const { return fVisWidth; }
         uint32_t  GetVisibleHeight() const { return fVisHeight; }
+        uint64_t  GetImageRevision() const { return fImageRevision; }
 
         // Since the dynamic text can actually create a texture bigger than you were expecting,
         // you want to be able to apply a layer texture transform that will compensate. This
@@ -238,6 +239,7 @@ class plDynamicTextMap : public plMipmap
         uint32_t      *fInitBuffer;
         
         bool        fHasCreateBeenCalled;
+        uint64_t    fImageRevision{ 0 };
 };
 
 

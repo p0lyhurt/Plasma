@@ -155,6 +155,7 @@ void    plDynamicTextMap::Create( uint32_t width, uint32_t height, bool hasAlpha
 
 void    plDynamicTextMap::Reset()
 {
+    ++fImageRevision;
     IDestroyOSSurface();
 
     plMipmap::Reset();
@@ -181,6 +182,7 @@ bool        plDynamicTextMap::IIsValid()
     {
         // we are going to allocate the fImage at this point... when someone is looking for it
         fImage = (void *)IAllocateOSSurface( (uint16_t)fWidth, (uint16_t)fHeight );
+        ++fImageRevision;
         hsColorRGBA color;
         if (fInitBuffer != nullptr)
         {
@@ -215,6 +217,7 @@ bool        plDynamicTextMap::IIsValid()
 // ... the fImage will be re-created on the next operation that requires the image
 void plDynamicTextMap::PurgeImage()
 {
+    ++fImageRevision;
     IDestroyOSSurface();
     fTotalSize = 0;
     SetCurrLevel( 0 );
@@ -771,6 +774,7 @@ void    plDynamicTextMap::FlushToHost()
     if( !IIsValid() )
         return;
 
+    ++fImageRevision;
     // Dirty the mipmap's deviceRef, if there is one
     if (GetDeviceRef() != nullptr)
         GetDeviceRef()->SetDirty( true );
@@ -879,6 +883,8 @@ void    plDynamicTextMap::Swap( plDynamicTextMap *other )
     void *ptr = other->fImage;
     other->fImage = fImage;
     fImage = ptr;
+    ++fImageRevision;
+    ++other->fImageRevision;
 
     // Invalidate both device refs (don't risk swapping THOSE)
     if (GetDeviceRef() != nullptr)

@@ -288,6 +288,7 @@ class plDrawableSpans : public plDrawable
 
         hsMatrix44* GetMatrixPalette(int baseMatrix) const { return const_cast<hsMatrix44*>(&fLocalToWorlds[baseMatrix]); }
         const hsMatrix44& GetPaletteMatrix(int i) const { return fLocalToWorlds[i]; }
+        size_t GetNumPaletteMatrices() const { return fLocalToWorlds.size(); }
         void SetInitialBone(size_t i, const hsMatrix44& l2b, const hsMatrix44& b2l);
 
         // Get the vertex buffer ref of a given group

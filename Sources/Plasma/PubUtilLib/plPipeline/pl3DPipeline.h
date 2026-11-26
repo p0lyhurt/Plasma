@@ -288,6 +288,7 @@ public:
      * Light will no longer illuminate the scene.
      */
     void UnRegisterLight(plLightInfo* light) override;
+    plLightInfo* GetRegisteredLights() const override { return fActiveLights; }
 
 
     //virtual void PushRenderRequest(plRenderRequest* req);
@@ -1070,7 +1071,7 @@ void pl3DPipeline<DeviceType>::BeginVisMgr(plVisMgr* visMgr)
         const hsBitVector& visNot = visMgr->GetVisNot();
         plLightInfo* light;
 
-        for (light = fActiveLights; light != nullptr; light = light->GetNext()) {
+        for (light = GetRegisteredLights(); light != nullptr; light = light->GetNext()) {
             plProfile_IncCount(LightActive, 1);
             if (!light->IsIdle() && !light->InVisNot(visNot) && light->InVisSet(visSet)) {
                 plProfile_IncCount(LightOn, 1);
@@ -1085,7 +1086,7 @@ void pl3DPipeline<DeviceType>::BeginVisMgr(plVisMgr* visMgr)
         }
     } else {
         plLightInfo* light;
-        for (light = fActiveLights; light != nullptr; light = light->GetNext()) {
+        for (light = GetRegisteredLights(); light != nullptr; light = light->GetNext()) {
             plProfile_IncCount(LightActive, 1);
             if (!light->IsIdle()) {
                 plProfile_IncCount(LightOn, 1);

@@ -201,6 +201,8 @@ public:
 
     virtual void                        RegisterLight(plLightInfo* light) = 0;
     virtual void                        UnRegisterLight(plLightInfo* light) = 0;
+    // A secondary view can traverse the primary view's lights without relinking them.
+    virtual plLightInfo*                GetRegisteredLights() const { return nullptr; }
 
     enum RenderTargetFlags
     {
