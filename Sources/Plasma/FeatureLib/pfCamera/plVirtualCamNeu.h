@@ -153,6 +153,8 @@ public:
     // The tracking offset uses camera coordinates (right, up, forward).
     void SetFirstPersonTracking(const std::optional<hsMatrix44>& offset);
     void SetKeepFirstPersonForInteractions(bool keep) { fKeepFirstPersonForInteractions = keep; }
+    void SetVRAuthoredView(const plKey& owner, bool enabled);
+    bool HasVRAuthoredView() const;
     const std::optional<hsMatrix44>& GetFirstPersonTrackingOrigin() const { return fTrackingOrigin; }
 
     bool    HasMovementFlag(int f) { return fMoveFlags.IsBitSet(f); }
@@ -226,6 +228,7 @@ private:
     std::optional<hsMatrix44> fTrackingOffset;
     std::optional<hsMatrix44> fTrackingOrigin;
     bool                fKeepFirstPersonForInteractions{ false };
+    plKey               fVRAuthoredViewOwner;
     int                 fTransPos;
     plDebugInputInterface*  fCameraDriveInterface;
     FILE*               foutLog;

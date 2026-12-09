@@ -171,6 +171,7 @@ struct plOpenXRMovement::Impl
     std::optional<hsPoint3> fSettingsCursor;
     std::optional<XrFrameState> fPendingFrame;
     std::optional<hsMatrix44> fStereoReference;
+    bool fUsingAuthoredView = false;
     std::optional<ST::string> fLoggedStereoAge;
     std::vector<hsRef<plRenderRequest>> fOverlays;
     std::vector<hsRef<plRenderRequest>> fRenderTextures;
@@ -1035,16 +1036,18 @@ struct plOpenXRMovement::Impl
     {
         // A script can request third person without supplying a camera.
         // Actual puzzle and inspection cameras still provide their own view.
-        return fStereo && fWantsFirstPerson && !camera.HasScriptedCameraOverride() &&
+        return fStereo && fWantsFirstPerson && !camera.HasScriptedCameraOverride() && !camera.HasVRAuthoredView() &&
             (camera.HasFlags(plVirtualCam1::kScriptsForced3rd) || camera.HasFlags(plVirtualCam1::kScriptsDisabled1st)) &&
             !HasBlockingMenu() && !IsLinkTransition();
     }
 
     const hsMatrix44* GetTrackingOrigin() const
     {
+        const auto* camera = plVirtualCam1::Instance();
+        if (camera && camera->HasVRAuthoredView())
+            return nullptr;
         if (fAnimatedTrackingOrigin)
             return &*fAnimatedTrackingOrigin;
-        const auto* camera = plVirtualCam1::Instance();
         return camera && camera->GetFirstPersonTrackingOrigin() ? &*camera->GetFirstPersonTrackingOrigin() : nullptr;
     }
 
@@ -1052,16 +1055,18 @@ struct plOpenXRMovement::Impl
     {
         if (UsesAnchoredMenu())
             return PointerMode::Screen;
+        auto* camera = plVirtualCam1::Instance();
+        if (fStereo && camera && camera->HasVRAuthoredView())
+            return PointerMode::FixedWorld;
         if (CanAimWhileSeated()) {
-            if (const auto* camera = plVirtualCam1::Instance();
-                !GetTrackingOrigin() || !fWantsFirstPerson ||
+            if (!GetTrackingOrigin() || !fWantsFirstPerson ||
                 (camera && camera->HasScriptedCameraOverride()))
                 return PointerMode::FixedWorld;
             return PointerMode::World;
         }
         if (ShouldFollowAvatarAnimation())
             return PointerMode::None;
-        if (plVirtualCam1* camera = plVirtualCam1::Instance()) {
+        if (camera) {
             if (fStereo && (camera->Is1stPersonCamera() || ShouldKeepAvatarView(*camera)))
                 return PointerMode::World;
             if (camera->HasScriptedCamera())
@@ -1305,6 +1310,7 @@ struct plOpenXRMovement::Impl
         if (!canUseViewExit || !turnStickActive || stick <= kMovementDeadzone)
             fTurnAfterViewExit = false;
         const bool freeTurn = fStereo && camera && controller && !camera->HasScriptedCameraOverride() &&
+            !camera->HasVRAuthoredView() &&
             (plAvBrainHuman::ConvertNoRef(brain) || IsSwimming()) &&
             !brain->IsRunningTask() && !movementBlocked && !linking &&
             !fLocalAvatar->IsInputSuspended() && !fLocalAvatar->IsAttachedToObject();
@@ -1437,6 +1443,11 @@ struct plOpenXRMovement::Impl
             fFixedAimTransform.reset();
             if (LocateActionPose(fAimAction, fHandPaths[fPointerHand], fAimSpaces[fPointerHand], fLocalSpace, time, aim))
                 fFixedAimTransform = LocalPose(aim);
+        }
+        if (fStereo && camera->HasVRAuthoredView()) {
+            ResetTrackingCenter();
+            fHeadTransform.reset();
+            return;
         }
         if (!camera->Is1stPersonCamera() && !ShouldFollowAvatarAnimation() &&
             !ShouldKeepAvatarView(*camera) && !fAnimatedTrackingOrigin) {
@@ -1827,7 +1838,7 @@ struct plOpenXRMovement::Impl
         auto* swim = plAvBrainSwim::ConvertNoRef(current);
         const auto* brain = plAvBrainHuman::ConvertNoRef(swim ? fLocalAvatar->GetNextBrain(swim) : current);
         const bool swimming = swim && swim->IsSwimming();
-        const bool avatarView = camera &&
+        const bool avatarView = camera && !camera->HasVRAuthoredView() &&
             ((swimming && fWantsFirstPerson && !camera->HasScriptedCameraOverride()) ||
              ShouldKeepAvatarView(*camera) ||
              (camera->Is1stPersonCamera() && !camera->HasScriptedCamera() && !fAnimatedTrackingOrigin));
@@ -2370,8 +2381,9 @@ struct plOpenXRMovement::Impl
     void UpdateDesktopTracking()
     {
         if (plVirtualCam1* camera = plVirtualCam1::Instance()) {
-            camera->SetKeepFirstPersonForInteractions(fStereo && fSessionRunning && fWantsFirstPerson);
-            camera->SetFirstPersonTracking(fHeadTransform);
+            const bool authoredView = camera->HasVRAuthoredView();
+            camera->SetKeepFirstPersonForInteractions(fStereo && fSessionRunning && fWantsFirstPerson && !authoredView);
+            camera->SetFirstPersonTracking(authoredView ? std::nullopt : fHeadTransform);
         }
 
         const bool tracked[] = { fHeadTransform.has_value(), fGripTransforms[0].has_value(),
@@ -2666,8 +2678,9 @@ struct plOpenXRMovement::Impl
 
     void UpdateAnimatedView(XrTime time)
     {
+        auto* camera = plVirtualCam1::Instance();
         if (!fStereo || !fWantsFirstPerson || !fLocalAvatar || IsLinkTransition() ||
-            UsesAuthoredSceneView()) {
+            UsesAuthoredSceneView() || (camera && camera->HasVRAuthoredView())) {
             ResetAnimatedView();
             return;
         }
@@ -2680,7 +2693,6 @@ struct plOpenXRMovement::Impl
             return;
         }
 
-        auto* camera = plVirtualCam1::Instance();
         const auto* regular = camera && camera->GetFirstPersonTrackingOrigin() ? &*camera->GetFirstPersonTrackingOrigin() : nullptr;
         const bool avatarActivity = ShouldFollowAvatarAnimation();
         const bool animate = avatarActivity && cyMisc::fVRSettings.fFollowAnimations;
@@ -3043,6 +3055,13 @@ struct plOpenXRMovement::Impl
 
     std::optional<hsMatrix44> StereoOrigin(const plPipeline& desktop, XrTime displayTime)
     {
+        const auto* camera = plVirtualCam1::Instance();
+        const bool authoredView = camera && camera->HasVRAuthoredView();
+        if (std::exchange(fUsingAuthoredView, authoredView) != authoredView) {
+            fStereoReference.reset();
+            hsStatusMessage(authoredView ? "OpenXR stereo: using the authored scene camera."
+                                         : "OpenXR stereo: released the authored scene camera.");
+        }
         if (const auto* firstPerson = GetTrackingOrigin(); firstPerson && fTrackingCenter) {
             fStereoReference.reset();
             hsMatrix44 trackingToCamera = fTrackingYawInverse;

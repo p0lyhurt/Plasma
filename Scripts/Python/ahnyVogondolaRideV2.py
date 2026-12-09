@@ -678,6 +678,17 @@ class ahnyVogondolaRideV2(ptResponder):
                 sdl["ahnyVogOccupant"] = (0,)
                 self.occupant = None
 
+    def ISetRideCamera(self, riding):
+        authoredView = globals().get("PtSetVRAuthoredView")
+        if authoredView:
+            authoredView(self.key, riding)
+        cam = ptCamera()
+        if riding:
+            cam.undoFirstPerson()
+            cam.disableFirstPersonOverride()
+        else:
+            cam.enableFirstPersonOverride()
+
     def OnNotify(self,state,id,events):
         PtDebugPrint("-------------------------------------------------")
         PtDebugPrint("     notify: id= %d    state= %d" % (id,state))
@@ -695,9 +706,7 @@ class ahnyVogondolaRideV2(ptResponder):
             VogondolaIsOccupied(1)
             
             if PtFindAvatar(events) == PtGetLocalAvatar():
-                cam = ptCamera()
-                cam.undoFirstPerson()
-                cam.disableFirstPersonOverride()
+                self.ISetRideCamera(True)
                 
                 respVogRideReset.run(self.key, state = "hub", fastforward = 1)
                 self.direction = 1
@@ -713,9 +722,7 @@ class ahnyVogondolaRideV2(ptResponder):
             VogondolaIsOccupied(1)
             
             if PtFindAvatar(events) == PtGetLocalAvatar():
-                cam = ptCamera()
-                cam.undoFirstPerson()
-                cam.disableFirstPersonOverride()
+                self.ISetRideCamera(True)
                 
                 respVogRideReset.run(self.key, state = "eng hut", fastforward = 1)
                 self.direction = 1
@@ -757,8 +764,7 @@ class ahnyVogondolaRideV2(ptResponder):
                 PtDebugPrint("Hub Chair came up, Hub chair enabled")
                 actHubChairClick.enable()
 
-                cam = ptCamera()
-                cam.enableFirstPersonOverride()
+                self.ISetRideCamera(False)
             else:
                 VogondolaIsOccupied(0)
             
@@ -773,8 +779,7 @@ class ahnyVogondolaRideV2(ptResponder):
                 PtDebugPrint("Hut Chair came up, Hut chair enabled")
                 actEngHutChairClick.enable()
 
-                cam = ptCamera()
-                cam.enableFirstPersonOverride()
+                self.ISetRideCamera(False)
             else:
                 VogondolaIsOccupied(0)
             
@@ -808,4 +813,3 @@ class ahnyVogondolaRideV2(ptResponder):
                 avatar = PtGetLocalAvatar()
                 #behEngHutChairClimb.run(avatar)
                 #behEngHutChairClimb.gotoStage(avatar, 1)
-                    

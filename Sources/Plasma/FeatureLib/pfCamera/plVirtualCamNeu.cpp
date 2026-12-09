@@ -359,6 +359,7 @@ void plVirtualCam1::SetPipeline(plPipeline* p)
 
 void  plVirtualCam1::Reset(bool bRender)
 {
+    fVRAuthoredViewOwner = {};
     if (fPythonOverride)
         fPythonOverride = nullptr;
     if (fFirstPersonOverride)
@@ -768,6 +769,21 @@ void plVirtualCam1::SetFirstPersonTracking(const std::optional<hsMatrix44>& offs
 {
     fTrackingOffset = offset;
     fTrackingOrigin.reset();
+}
+
+void plVirtualCam1::SetVRAuthoredView(const plKey& owner, bool enabled)
+{
+    if (enabled) {
+        fVRAuthoredViewOwner = owner;
+        SetFirstPersonTracking(std::nullopt);
+    } else if (fVRAuthoredViewOwner == owner) {
+        fVRAuthoredViewOwner = {};
+    }
+}
+
+bool plVirtualCam1::HasVRAuthoredView() const
+{
+    return fVRAuthoredViewOwner && fVRAuthoredViewOwner->ObjectIsLoaded();
 }
 
 void plVirtualCam1::Output()
@@ -1190,7 +1206,7 @@ bool plVirtualCam1::MsgReceive(plMessage* msg)
         {
             if (pCam->GetTriggerer() && pCam->GetTriggerer() != plNetClientApp::GetInstance()->GetLocalPlayerKey())
                 return true;
-            if (fKeepFirstPersonForInteractions) {
+            if (fKeepFirstPersonForInteractions && !HasVRAuthoredView()) {
                 const auto* avatar = plAvatarMgr::GetInstance()->GetLocalAvatar();
                 if (avatar && avatar->IsAttachedToObject())
                     return true;
@@ -1266,7 +1282,7 @@ bool plVirtualCam1::MsgReceive(plMessage* msg)
         {
             if (!pCam->HasBCastFlag(plMessage::kNetNonLocal))
             {
-                if (fKeepFirstPersonForInteractions) {
+                if (fKeepFirstPersonForInteractions && !HasVRAuthoredView()) {
                     const auto* avatar = plAvatarMgr::GetInstance()->GetLocalAvatar();
                     if (avatar && avatar->IsAttachedToObject())
                         return true;
@@ -1291,7 +1307,8 @@ bool plVirtualCam1::MsgReceive(plMessage* msg)
         else
         if ( pCam->Cmd(plCameraMsg::kResponderSetThirdPerson))
         {
-            if (plVirtualCam1::StayInFirstPersonForever || (fKeepFirstPersonForInteractions && fFirstPersonOverride))
+            if (plVirtualCam1::StayInFirstPersonForever ||
+                (fKeepFirstPersonForInteractions && fFirstPersonOverride && !HasVRAuthoredView()))
                 return true;
             
             if (HasFlags(kJustLinkedIn))

@@ -504,6 +504,10 @@ def PtOpenVRSettings():
     """Opens the dedicated OpenXR settings panel if available."""
     ...
 
+def PtSetVRAuthoredView(owner, enabled):
+    """Use the authored scene camera as the VR tracking origin for a scripted interaction."""
+    ...
+
 def PtRegisterVRTeleportLadder(bottom, top, available=True, guards=None):
     """Pair ladder activators for VR teleport, with optional keys for the climb's collision proxies."""
     ...

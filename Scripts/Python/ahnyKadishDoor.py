@@ -89,6 +89,8 @@ class ahnyKadishDoor(ptResponder):
         ptResponder.__init__(self)
         self.id = 5600
         self.version = 3
+        self.consoleActive = False
+        self.vrConsole = False
 
 
     def OnFirstUpdate(self):
@@ -141,6 +143,15 @@ class ahnyKadishDoor(ptResponder):
             for event in events:
                 if event[0] == kMultiStageEvent and event[2] == kEnterStage: # Smart seek completed. Exit multistage, and show GUI.
                     MltStgSeek.gotoStage(actingAvatar, -1) 
+                    self.consoleActive = True
+                    isVRActive = globals().get("PtIsVRActive")
+                    self.vrConsole = bool(isVRActive and isVRActive())
+                    if self.vrConsole:
+                        # A stick gesture exits through the same control event as the keyboard.
+                        PtDisableMovementKeys()
+                        authoredView = globals().get("PtSetVRAuthoredView")
+                        if authoredView:
+                            authoredView(self.key, True)
                     PtDebugPrint("ahnyKadishDoor.onNotify: enter puzzle view mode now that seek is done")
                     actingAvatar.draw.disable()
                     #PtFadeLocalAvatar(1)
@@ -174,7 +185,7 @@ class ahnyKadishDoor(ptResponder):
                     PtDebugPrint("btnNum =",btnNum+1)
                     RespButtons.run(self.key,objectName=respList[btnNum])
         
-        if id == RespButtons.id and actingAvatar == PtGetLocalAvatar():
+        if id == RespButtons.id and self.consoleActive and actingAvatar == PtGetLocalAvatar():
             self.ICheckButtons()
 
 
@@ -228,6 +239,8 @@ class ahnyKadishDoor(ptResponder):
 
 
     def OnControlKeyEvent(self,controlKey,activeFlag):
+        if not activeFlag or not self.consoleActive:
+            return
         if controlKey == PlasmaControlKeys.kKeyExitMode:
             self.IExitConsole()
         elif controlKey == PlasmaControlKeys.kKeyMoveBackward or controlKey == PlasmaControlKeys.kKeyRotateLeft or controlKey == PlasmaControlKeys.kKeyRotateRight:
@@ -235,6 +248,9 @@ class ahnyKadishDoor(ptResponder):
 
 
     def IExitConsole(self):
+        if not self.consoleActive:
+            return
+        self.consoleActive = False
         PtDebugPrint("disengage and exit the console")
         i = 0
         for btn in ActButtons.value:
@@ -250,6 +266,12 @@ class ahnyKadishDoor(ptResponder):
         RespConsole.run(self.key,state='exit')
         avatar = PtGetLocalAvatar()
         avatar.draw.enable()
+        if self.vrConsole:
+            authoredView = globals().get("PtSetVRAuthoredView")
+            if authoredView:
+                authoredView(self.key, False)
+            PtEnableMovementKeys()
+            self.vrConsole = False
         #PtSendKIMessage(kEnableEntireYeeshaBook,0)
         PtAtTimeCallback(self.key,0.5,3)
 
@@ -272,7 +294,7 @@ class ahnyKadishDoor(ptResponder):
             else:
                 RespDoor.run(self.key,state="close",fastforward=1)
         
-        elif id == 2:
+        elif id == 2 and self.consoleActive:
             i = 0
             for btn in ActButtons.value:
                 PtDebugPrint("ahnyKadishDoor.onTimer: reenabling 8 button clickables")

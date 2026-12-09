@@ -52,6 +52,7 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "pnUUID/pnUUID.h"
 
 #include "plModifier/plLogicModifier.h"
+#include "pfCamera/plVirtualCamNeu.h"
 
 #include "pyGlueHelpers.h"
 #include "pyKey.h"
@@ -650,6 +651,22 @@ PYTHON_GLOBAL_METHOD_DEFINITION_NOARGS(PtOpenVRSettings, "Opens the dedicated Op
     PYTHON_RETURN_BOOL(cyMisc::fVRSettings.fPanelOpen);
 }
 
+PYTHON_GLOBAL_METHOD_DEFINITION(PtSetVRAuthoredView, args,
+    "Params: owner, enabled\nUse the authored scene camera as the VR tracking origin for a scripted interaction.")
+{
+    PyObject* owner;
+    int enabled;
+    if (!PyArg_ParseTuple(args, "Op", &owner, &enabled))
+        PYTHON_RETURN_ERROR;
+    if (!pyKey::Check(owner)) {
+        PyErr_SetString(PyExc_TypeError, "PtSetVRAuthoredView expects a script key");
+        PYTHON_RETURN_ERROR;
+    }
+    if (auto* camera = plVirtualCam1::Instance(); camera && cyMisc::fVRSettings.fActive)
+        camera->SetVRAuthoredView(pyKey::ConvertFrom(owner)->getKey(), enabled != 0);
+    PYTHON_RETURN_NONE;
+}
+
 static plLogicModifier* GetVRTeleportActivator(const plKey& key)
 {
     auto* object = key ? key->ObjectIsLoaded() : nullptr;
@@ -823,6 +840,7 @@ void cyMisc::AddPlasmaMethods3(PyObject* m)
         PYTHON_GLOBAL_METHOD_NOARGS(PtGetUserPath)
         PYTHON_GLOBAL_METHOD_NOARGS(PtIsVRActive)
         PYTHON_GLOBAL_METHOD_NOARGS(PtOpenVRSettings)
+        PYTHON_GLOBAL_METHOD(PtSetVRAuthoredView)
         PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportLadder)
         PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportSubworldExit)
         PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportLinkRegion)
