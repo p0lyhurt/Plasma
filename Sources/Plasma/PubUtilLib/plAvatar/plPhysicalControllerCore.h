@@ -238,6 +238,14 @@ public:
         bool fFallStartsInDestination = false;
     };
 
+    struct SwimTeleport
+    {
+        hsPoint3 fDestination;
+        hsPoint3 fMarker;
+        plKey fWater;
+        float fSurfaceHeight;
+    };
+
     // Teleport queries use the controller's simulation space, including in subworlds.
     virtual std::optional<plControllerHitRecord> TraceTeleportSegment(const hsPoint3& start,
                                                                       const hsPoint3& end) const = 0;
@@ -245,6 +253,9 @@ public:
                                                                    bool canPanicLink,
                                                                    bool logFailure) const = 0;
     virtual bool IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const = 0;
+    virtual std::optional<plControllerHitRecord> TraceTeleportWater(const hsPoint3& from, const hsPoint3& to) const = 0;
+    virtual std::optional<SwimTeleport> FindSwimTeleport(const plControllerHitRecord& hit, bool water,
+                                                        bool swimming) const = 0;
     virtual std::optional<hsPoint3> FindTeleportDestination(const plControllerHitRecord& surface,
                                                             const hsPoint3& aimOrigin,
                                                             bool logFailure = false) const = 0;

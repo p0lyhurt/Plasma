@@ -105,6 +105,7 @@ public:
     bool Disabled() const { return fDisabled; }
 
     plNotifyMsg* GetNotify() { return fNotify; }
+    const plNotifyMsg* GetNotify() const { return fNotify; }
 
     void AddCommand(plMessage* msg) { fCommandList.emplace_back(msg); }
     void SetOneShot(bool b) { if (b) SetFlag(kOneShot); else ClearFlag(kOneShot); }

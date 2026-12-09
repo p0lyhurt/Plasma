@@ -150,6 +150,7 @@ public:
     void Restore();
 
     int8_t GetState() const { return fCurState; }
+    bool HasOneShotAnimation(const char* animation) const;
     //
     // Export time only
     //

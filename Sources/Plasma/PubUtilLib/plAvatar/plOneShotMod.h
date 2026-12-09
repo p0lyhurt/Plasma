@@ -73,6 +73,7 @@ public:
     GETINTERFACE_ANY( plOneShotMod, plMultiModifier );
     
     void AddTarget(plSceneObject* so) override;
+    const ST::string& GetAnimationName() const { return fAnimName; }
     bool MsgReceive(plMessage* msg) override;
 
     void Read(hsStream *stream, hsResMgr *mgr) override;

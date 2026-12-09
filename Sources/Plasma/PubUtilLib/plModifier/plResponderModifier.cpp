@@ -75,6 +75,8 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "plMessage/plSimStateMsg.h"
 #include "plAvatar/plArmatureMod.h"
 #include "plAvatar/plAvatarMgr.h"
+#include "plAvatar/plOneShotMod.h"
+#include "plMessage/plOneShotMsg.h"
 
 #include "plPipeline/plDebugText.h"
 
@@ -103,6 +105,24 @@ void plResponderEnableMsg::Write(hsStream* stream, hsResMgr* mgr)
 
 /////////////////////////////////////////////////////
 /////////////////////////////////////////////////////
+
+bool plResponderModifier::HasOneShotAnimation(const char* animation) const
+{
+    if (!fEnabled || fCurState < 0 || static_cast<size_t>(fCurState) >= fStates.size())
+        return false;
+    for (const auto& command : fStates[fCurState].fCmds) {
+        const auto* message = plOneShotMsg::ConvertNoRef(command.fMsg);
+        if (!message)
+            continue;
+        for (size_t i = 0; i < message->GetNumReceivers(); ++i) {
+            const auto& key = message->GetReceiver(i);
+            const auto* oneShot = key ? plOneShotMod::ConvertNoRef(key->ObjectIsLoaded()) : nullptr;
+            if (oneShot && oneShot->GetAnimationName() == animation)
+                return true;
+        }
+    }
+    return false;
+}
 
 plResponderModifier::~plResponderModifier()
 {

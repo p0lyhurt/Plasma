@@ -65,10 +65,14 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "plAvatar/plArmatureMod.h"
 #include "plAvatar/plAvBrainHuman.h"
 #include "plAvatar/plAvLadderModifier.h"
+#include "plAvatar/plAvBrainSwim.h"
+#include "plAvatar/plSwimRegion.h"
 #include "plDrawable/plDrawableGenerator.h"
 #include "plMessage/plCollideMsg.h"
 #include "plModifier/plDetectorLog.h"
 #include "plModifier/plLogicModifier.h"
+#include "plModifier/plResponderModifier.h"
+#include "pnMessage/plNotifyMsg.h"
 #include "plPhysical/plCollisionDetector.h"
 #include "plPhysical/plPhysicalProxy.h"
 #include "plStatusLog/plStatusLog.h"
@@ -859,6 +863,165 @@ std::optional<plPhysicalControllerCore::SubworldTeleport> plPXPhysicalController
 bool plPXPhysicalControllerCore::IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const
 {
     return surface.Normal.fZ >= fController->getSlopeLimit();
+}
+
+std::optional<plControllerHitRecord> plPXPhysicalControllerCore::TraceTeleportWater(const hsPoint3& from,
+                                                                                    const hsPoint3& to) const
+{
+    const hsVector3 delta(&to, &from);
+    const float length = delta.Magnitude();
+    if (length < .001f || delta.fZ >= 0.f)
+        return std::nullopt;
+    class WaterFilter : public plPXControllerFilterCallback
+    {
+        physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData& data, const physx::PxShape* shape,
+                                              const physx::PxRigidActor* actor, physx::PxHitFlags& flags) override
+        {
+            if (plPXControllerFilterCallback::preFilter(data, shape, actor, flags) == physx::PxQueryHitType::eNONE)
+                return physx::PxQueryHitType::eNONE;
+            const auto* physical = static_cast<const plPXActorData*>(actor->userData)->GetPhysical();
+            const auto key = physical->GetObjectKey();
+            const auto* object = key ? plSceneObject::ConvertNoRef(key->ObjectIsLoaded()) : nullptr;
+            const auto* water = object ? plSwimRegionInterface::ConvertNoRef(
+                object->GetGenericInterface(plSwimRegionInterface::Index())) : nullptr;
+            return water ? physx::PxQueryHitType::eBLOCK : physx::PxQueryHitType::eNONE;
+        }
+    } filter;
+    plPXFilterData data;
+    data.SetLOSDBs(plSimDefs::kLOSDBSwimRegion);
+    const physx::PxQueryFilterData query(data, physx::PxQueryFlag::eSTATIC |
+        physx::PxQueryFlag::eDYNAMIC | physx::PxQueryFlag::ePREFILTER);
+    physx::PxRaycastBuffer hit;
+    if (!fController->getScene()->raycast(plPXConvert::Point(from), plPXConvert::Vector(delta / length),
+                                         length, hit, physx::PxHitFlag::eDEFAULT, query, &filter) || !hit.hasBlock)
+        return std::nullopt;
+    const auto* physical = static_cast<const plPXActorData*>(hit.block.actor->userData)->GetPhysical();
+    return plControllerHitRecord(physical->GetObjectKey(), plPXConvert::Point(hit.block.position),
+                                 plPXConvert::Vector(hit.block.normal), {}, hit.block.distance);
+}
+
+std::optional<plPhysicalControllerCore::SwimTeleport> plPXPhysicalControllerCore::FindSwimTeleport(
+    const plControllerHitRecord& hit, bool water, bool swimming) const
+{
+    const hsVector3 up(0.f, 0.f, 1.f);
+    const auto start = plPXConvert::ExtPoint(fController->getFootPosition());
+    const float depth = plAvBrainSwim::kMinSwimDepth + .15f;
+    auto* scene = fController->getScene();
+    plPXTeleportPathFilter filter;
+    const auto query = WalkingQueryFilter(kWalkCollisionGroups | (1 << plSimDefs::kGroupDetector));
+
+    const auto isClear = [&](const hsPoint3& foot) {
+        const auto [capsule, pose] = IGetCapsule(foot);
+        auto overlapQuery = query;
+        overlapQuery.flags |= physx::PxQueryFlag::eNO_BLOCK;
+        physx::PxOverlapBufferN<1> overlap;
+        return !scene->overlap(capsule, pose, overlap, overlapQuery, &filter);
+    };
+    const auto sweepClear = [&](const hsPoint3& from, const hsPoint3& to) {
+        const hsVector3 delta(&to, &from);
+        const float length = delta.Magnitude();
+        if (length < .001f)
+            return true;
+        auto [capsule, pose] = IGetCapsule(from);
+        // Match the walking step allowance at the bottom of the route.
+        capsule.halfHeight -= .15f;
+        pose.p.z += .15f;
+        physx::PxSweepBuffer obstruction;
+        return !scene->sweep(capsule, pose, plPXConvert::Vector(delta / length), length,
+                             obstruction, physx::PxHitFlag::eDEFAULT, query, &filter);
+    };
+    const auto canReach = [&](const hsPoint3& foot, bool deck) {
+        if (!isClear(foot))
+            return false;
+        if (sweepClear(start, foot))
+            return true;
+        const float height = std::max(start.fZ, foot.fZ) + (deck ? .65f : .4f);
+        auto aboveStart = start;
+        auto aboveEnd = foot;
+        aboveStart.fZ = aboveEnd.fZ = height;
+        return sweepClear(start, aboveStart) && sweepClear(aboveStart, aboveEnd) && sweepClear(aboveEnd, foot);
+    };
+
+    if (water) {
+        const auto foot = hit.Point - up * depth;
+        if (!TraceTeleportSegment(hit.Point, foot) && canReach(foot, false))
+            return SwimTeleport{ foot, hit.Point, hit.PhysHit, hit.Point.fZ };
+        return std::nullopt;
+    }
+    if (!swimming)
+        return std::nullopt;
+
+    const auto tryShore = [&](const plControllerHitRecord& ground, bool ledge) -> std::optional<SwimTeleport> {
+        if (!IsTeleportSurfaceWalkable(ground))
+            return std::nullopt;
+        auto foot = ground.Point;
+        foot.fZ += .08f + (fRadius + kContactOffset) * (1.f / ground.Normal.fZ - 1.f);
+        if (foot.fZ > start.fZ + depth + (ledge ? 5.f : 1.f) ||
+            TraceTeleportWater(foot + up * 10.f, foot + up * (depth - .25f)) ||
+            !canReach(foot, true))
+            return std::nullopt;
+        return SwimTeleport{ foot, ground.Point, {}, 0.f };
+    };
+    if (auto shore = tryShore(hit, false))
+        return shore;
+
+    class SwimExitFilter : public plPXControllerFilterCallback
+    {
+        physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData& data, const physx::PxShape* shape,
+                                              const physx::PxRigidActor* actor, physx::PxHitFlags& flags) override
+        {
+            if (plPXControllerFilterCallback::preFilter(data, shape, actor, flags) == physx::PxQueryHitType::eNONE)
+                return physx::PxQueryHitType::eNONE;
+            const auto* physical = static_cast<const plPXActorData*>(actor->userData)->GetPhysical();
+            const auto key = physical->GetObjectKey();
+            const auto* object = key ? plSceneObject::ConvertNoRef(key->ObjectIsLoaded()) : nullptr;
+            if (object) {
+                for (size_t i = 0; i < object->GetNumModifiers(); ++i) {
+                    const auto* logic = plLogicModifier::ConvertNoRef(object->GetModifier(i));
+                    const auto* notify = logic && !logic->Disabled() ? logic->GetNotify() : nullptr;
+                    for (size_t j = 0; notify && j < notify->GetNumReceivers(); ++j) {
+                        const auto& receiver = notify->GetReceiver(j);
+                        const auto* responder = receiver ? plResponderModifier::ConvertNoRef(receiver->ObjectIsLoaded()) : nullptr;
+                        if (responder && responder->HasOneShotAnimation("SwimDockExit"))
+                            return physx::PxQueryHitType::eBLOCK;
+                    }
+                }
+            }
+            return physx::PxQueryHitType::eNONE;
+        }
+    } exitFilter;
+    const hsVector3 horizontal(hit.Point.fX - start.fX, hit.Point.fY - start.fY, 0.f);
+    const float span = horizontal.Magnitude();
+    if (span < .45f)
+        return std::nullopt;
+    const auto direction = horizontal / span;
+    const auto detectorQuery = WalkingQueryFilter(1 << plSimDefs::kGroupDetector);
+    bool hasExit = false;
+    for (const float height : { 2.f, depth, depth + 1.f }) {
+        physx::PxRaycastBuffer region;
+        if (scene->raycast(plPXConvert::Point(start + up * height), plPXConvert::Vector(direction),
+                           span + 2.f, region, physx::PxHitFlag::eDEFAULT, detectorQuery, &exitFilter) &&
+            region.hasBlock && region.block.distance + 5.f >= span) {
+            hasExit = true;
+            break;
+        }
+    }
+    if (!hasExit)
+        return std::nullopt;
+    if (auto shore = tryShore(hit, true))
+        return shore;
+    // Follow a dock-exit detector to a standable spot past the lip.
+    for (float offset = fRadius; offset <= 4.f; offset += .5f) {
+        auto above = hit.Point + direction * offset;
+        above.fZ = start.fZ + depth + 5.f;
+        auto below = above;
+        below.fZ = start.fZ + depth - 1.f;
+        if (const auto floor = TraceTeleportSegment(above, below)) {
+            if (auto shore = tryShore(*floor, true))
+                return shore;
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<hsPoint3> plPXPhysicalControllerCore::FindTeleportDestination(const plControllerHitRecord& surface,

@@ -101,6 +101,9 @@ public:
                                                            bool canPanicLink,
                                                            bool logFailure) const override;
     bool IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const override;
+    std::optional<plControllerHitRecord> TraceTeleportWater(const hsPoint3& from, const hsPoint3& to) const override;
+    std::optional<SwimTeleport> FindSwimTeleport(const plControllerHitRecord& hit, bool water,
+                                                bool swimming) const override;
     std::optional<hsPoint3> FindTeleportDestination(const plControllerHitRecord& surface,
                                                     const hsPoint3& aimOrigin,
                                                     bool logFailure) const override;

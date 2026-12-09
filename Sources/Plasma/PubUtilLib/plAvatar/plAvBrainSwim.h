@@ -70,6 +70,8 @@ public:
     bool IsWading();
     bool IsSwimming();
     bool IsMovingForward() const;
+    bool CanTeleport();
+    void SetTeleportSurface(plSwimRegionInterface* region, float surfaceHeight);
     float GetSurfaceDistance() { return fSurfaceDistance; }
 
     plSwimStrategy *fSwimStrategy;
@@ -92,6 +94,7 @@ protected:
     float fSurfaceDistance;
     plLOSRequestMsg *fSurfaceProbeMsg;
     plSwimRegionInterface *fCurrentRegion;
+    bool fTeleportedIntoWater = false;
     
     enum Mode {
         kWading,

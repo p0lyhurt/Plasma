@@ -60,6 +60,7 @@ const hsG3DDeviceModeRecord kOffscreenMode(hsG3DDeviceRecord{}, hsG3DDeviceMode(
 constexpr size_t kTextureStages = 4;
 constexpr UINT kCursorSegments = 32;
 constexpr UINT kTeleportArcSegments = 32;
+constexpr UINT kSwimIconSteps = 16;
 constexpr size_t kProjectionTextureSlot = 2 * kTextureStages;
 constexpr size_t kTextureSlots = kProjectionTextureSlot + 1;
 constexpr size_t kUVChannels = 8;
@@ -456,6 +457,7 @@ struct plDX11Pipeline::Impl
     ComPtr<ID3D11Buffer> fTeleportArc;
     ComPtr<ID3D11Buffer> fTeleportWarning;
     ComPtr<ID3D11Buffer> fTeleportLadder;
+    ComPtr<ID3D11Buffer> fTeleportSwim;
     ComPtr<ID3D11Buffer> fClothingQuad;
     ComPtr<ID3D11DepthStencilView> fDepth;
     ComPtr<ID3D11Texture2D> fMultisampleColor;
@@ -608,6 +610,37 @@ struct plDX11Pipeline::Impl
         }
         if (!UploadGeometryBuffer(fTeleportLadder, D3D11_BIND_VERTEX_BUFFER,
                                   ladder.data(), sizeof(ladder), false, false))
+            return false;
+
+        // Two wave strokes and a rounded peak, in the same billboard
+        // space as the ladder marker.
+        std::array<SceneVertex, kSwimIconSteps * 18> swimIcons;
+        auto nextIconVertex = swimIcons.begin();
+        for (unsigned stroke = 0; stroke < 3; ++stroke) {
+            const auto height = [stroke](float t) {
+                if (stroke == 2) {
+                    const float peak = std::sin(hsConstants::pi<float> * t);
+                    return -.21f + .55f * peak * peak;
+                }
+                return .14f - .28f * stroke + .08f * std::sin(4.f * hsConstants::pi<float> * t);
+            };
+            for (unsigned step = 0; step < kSwimIconSteps; ++step) {
+                const float t0 = static_cast<float>(step) / kSwimIconSteps;
+                const float t1 = static_cast<float>(step + 1) / kSwimIconSteps;
+                const float x0 = -.48f + .96f * t0;
+                const float x1 = -.48f + .96f * t1;
+                const float y0 = height(t0);
+                const float y1 = height(t1);
+                constexpr float thickness = .045f;
+                const SceneVertex segment[] = {
+                    warningVertex(x0, y0 - thickness), warningVertex(x1, y1 - thickness), warningVertex(x1, y1 + thickness),
+                    warningVertex(x0, y0 - thickness), warningVertex(x1, y1 + thickness), warningVertex(x0, y0 + thickness),
+                };
+                nextIconVertex = std::copy(std::begin(segment), std::end(segment), nextIconVertex);
+            }
+        }
+        if (!UploadGeometryBuffer(fTeleportSwim, D3D11_BIND_VERTEX_BUFFER,
+                                  swimIcons.data(), sizeof(swimIcons), false, false))
             return false;
 
         constexpr SceneVertex quad[] = {
@@ -2343,7 +2376,7 @@ void plDX11Pipeline::DrawCursor(const hsMatrix44& cursorToClip, bool pressed, bo
 
 void plDX11Pipeline::DrawTeleportGuide(const std::vector<hsPoint3>& arc, const hsMatrix44& simToWorld,
                                       const hsPoint3* landing, const hsVector3* normal, const hsPoint3* voidWarning,
-                                      const hsPoint3* ladder)
+                                      const hsPoint3* ladder, const hsPoint3* swimMarker, bool water)
 {
     if (arc.size() < 2)
         return;
@@ -2351,7 +2384,7 @@ void plDX11Pipeline::DrawTeleportGuide(const std::vector<hsPoint3>& arc, const h
     const auto eye = view.GetCameraToWorld().GetTranslate();
     const auto worldToClip = view.GetWorldToNDC();
     const hsColorRGBA warningColor{ 1.f, .69f, .12f, 1.f };
-    const hsColorRGBA color = landing || ladder ? hsColorRGBA{ .12f, .93f, 1.f, .95f }
+    const hsColorRGBA color = landing || ladder || swimMarker ? hsColorRGBA{ .12f, .93f, 1.f, .95f }
         : voidWarning ? warningColor : hsColorRGBA{ 1.f, .34f, .16f, .9f };
     D3D11_MAPPED_SUBRESOURCE map{};
     if (FAILED(fImpl->fContext->Map(fImpl->fTeleportArc.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
@@ -2411,6 +2444,16 @@ void plDX11Pipeline::DrawTeleportGuide(const std::vector<hsPoint3>& arc, const h
         billboard.SetTranslate(&point);
         fImpl->DrawScreenOverlay(fImpl->fTeleportLadder.Get(), 30, worldToClip * billboard,
                                  color, nullptr, false, true);
+    }
+    if (swimMarker) {
+        auto billboard = view.GetCameraToWorld();
+        auto point = simToWorld * *swimMarker;
+        point.fZ += .55f;
+        billboard.SetTranslate(&point);
+        constexpr unsigned kStrokeVertices = kSwimIconSteps * 6;
+        fImpl->DrawScreenOverlay(fImpl->fTeleportSwim.Get(), water ? 2 * kStrokeVertices : kStrokeVertices,
+                                 worldToClip * billboard, color, nullptr, false, true,
+                                 water ? 0 : 2 * kStrokeVertices);
     }
 }
 

@@ -262,6 +262,11 @@ plAvBrainSwim::~plAvBrainSwim()
 bool plAvBrainSwim::Apply(double time, float elapsed)
 {
     IProbeSurface();
+    if (fTeleportedIntoWater && !fCurrentRegion) {
+        fTeleportedIntoWater = false;
+        if (IsSwimming())
+            IStartWading();
+    }
     if (fMode == kWalking)
     {
         if (fSurfaceDistance >= 0.f)
@@ -338,6 +343,7 @@ bool plAvBrainSwim::MsgReceive(plMessage *msg)
             }
             else
                 fSurfaceDistance = -100.f;
+            fCurrentRegion = region;
 
             if (fSwimStrategy)
             {
@@ -353,8 +359,14 @@ bool plAvBrainSwim::MsgReceive(plMessage *msg)
     plSwimMsg *swimMsg = plSwimMsg::ConvertNoRef(msg);
     if (swimMsg)
     {
-        if (swimMsg->GetIsLeaving())
-            fMode = kAbort;
+        if (swimMsg->GetIsLeaving()) {
+            // Moving between detector volumes can send the old volume's
+            // exit after VR has placed the avatar in valid water.
+            if (fTeleportedIntoWater)
+                IProbeSurface();
+            if (!fTeleportedIntoWater || !fCurrentRegion)
+                fMode = kAbort;
+        }
         
         return true;
     }
@@ -445,6 +457,34 @@ bool plAvBrainSwim::IsMovingForward() const
     if (fBehaviors.size() > kSwimForwardFast && fBehaviors[kSwimForwardFast]->GetStrength() > 0.0f)
         return true;
     return false;
+}
+
+bool plAvBrainSwim::CanTeleport()
+{
+    const auto* walking = plAvBrainHuman::ConvertNoRef(fAvMod->GetNextBrain(this));
+    return walking && !walking->IsRunningTask() && !IsRunningTask() &&
+        (fMode == kSwimming2D || ((fMode == kWalking || fMode == kWading) && walking->CanTeleport()));
+}
+
+void plAvBrainSwim::SetTeleportSurface(plSwimRegionInterface* region, float surfaceHeight)
+{
+    fTeleportedIntoWater = region != nullptr;
+    fCurrentRegion = region;
+    if (!region) {
+        if (IsSwimming())
+            IStartWading();
+        if (fSwimStrategy)
+            fSwimStrategy->SetSurface(nullptr, 0.f);
+        fMode = kWalking;
+        fSurfaceDistance = -100.f;
+        return;
+    }
+    if (!IsSwimming())
+        IStartSwimming(true);
+    hsPoint3 foot;
+    fAvMod->GetController()->GetPositionSim(foot);
+    fSurfaceDistance = surfaceHeight - foot.fZ;
+    fSwimStrategy->SetSurface(region, surfaceHeight);
 }
 
 void plAvBrainSwim::IStartWading()

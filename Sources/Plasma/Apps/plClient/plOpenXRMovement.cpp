@@ -43,6 +43,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include "plAvatar/plAvatarClothing.h"
 #include "plAvatar/plAvatarMgr.h"
 #include "plAvatar/plPhysicalControllerCore.h"
+#include "plAvatar/plSwimRegion.h"
 #include "plDrawable/plAccessGeometry.h"
 #include "plDrawable/plAccessSpan.h"
 #include "plDrawable/plDrawableGenerator.h"
@@ -210,6 +211,7 @@ struct plOpenXRMovement::Impl
         std::optional<hsPoint3> fDestination;
         std::optional<hsPoint3> fDropDestination;
         std::optional<plPhysicalControllerCore::LadderTeleport> fLadder;
+        std::optional<plPhysicalControllerCore::SwimTeleport> fSwim;
         std::optional<plPhysicalControllerCore::SubworldTeleport> fTransition;
         hsVector3 fAimDirection;
         plKey fSubworld;
@@ -1261,7 +1263,7 @@ struct plOpenXRMovement::Impl
         const auto& settings = cyMisc::fVRSettings;
         // Keep ordinary controls for climbing and scripted avatar activities.
         const bool teleportMode = fStereo && fWantsFirstPerson && settings.fTeleportMovement &&
-            (plAvBrainHuman::ConvertNoRef(brain));
+            (plAvBrainHuman::ConvertNoRef(brain) || plAvBrainSwim::ConvertNoRef(brain));
         fTeleportStick.reset();
         if (teleportMode && moveStickActive && !settings.fPanelOpen)
             fTeleportStick = left;
@@ -1483,6 +1485,7 @@ struct plOpenXRMovement::Impl
         const float panicDepth = plPhysicalControllerCore::kGravityMagnitude *
             (plAvBrainHuman::kAirTimePanicThreshold - .5f);
         const bool canPanicLink = fLocalAvatar->CanPanicLink();
+        const bool swimming = IsSwimming();
         hsPoint3 feet;
         controller.GetPositionSim(feet);
         TeleportGuide guide;
@@ -1513,6 +1516,16 @@ struct plOpenXRMovement::Impl
 
         const auto trajectory = guide.fArc;
         guide.fArc.resize(1);
+        const auto tryWater = [&](const plControllerHitRecord& hit) {
+            guide.fSwim = controller.FindSwimTeleport(hit, true, swimming);
+            if (guide.fSwim)
+                guide.fArc.push_back(hit.Point);
+            return guide.fSwim.has_value();
+        };
+        const auto waterAbove = [&](const hsPoint3& point) {
+            const hsVector3 up(0.f, 0.f, 8.f);
+            return controller.TraceTeleportWater(point + up, point);
+        };
         // Missing geometry in an isolated simulation is not evidence of a
         // drop. Authored link regions can still opt in to falling teleports.
         const bool canDropIntoVoid = canPanicLink && !guide.fSubworld;
@@ -1527,12 +1540,25 @@ struct plOpenXRMovement::Impl
                 }
             }
         };
+        bool crossedWater = false;
         for (int segment = 1; segment <= kSegments + 1; ++segment) {
             const bool vertical = segment > kSegments;
             const auto& next = trajectory[segment];
             const auto& from = guide.fArc.back();
             auto hit = controller.TraceTeleportSegment(from, next);
+            if (auto water = controller.TraceTeleportWater(from, hit ? hit->Point : next)) {
+                crossedWater = true;
+                if (tryWater(*water))
+                    break;
+            }
             if (hit) {
+                if (swimming) {
+                    if (const auto water = waterAbove(hit->Point); water && tryWater(*water))
+                        break;
+                    guide.fSwim = controller.FindSwimTeleport(*hit, false, true);
+                    guide.fArc.push_back(guide.fSwim ? guide.fSwim->fMarker : hit->Point);
+                    break;
+                }
                 guide.fArc.push_back(hit->Point);
                 guide.fDestination = controller.FindTeleportDestination(*hit, origin);
                 const bool aimedAtFloor = hit->Point.fZ >= feet.fZ - panicDepth &&
@@ -1540,7 +1566,7 @@ struct plOpenXRMovement::Impl
                 guide.fSurface = std::move(hit);
                 // An unreachable floor should stay red. Backtracking along
                 // its arc can find a link volume over a different spot.
-                if (!guide.fDestination && !aimedAtFloor) {
+                if (!guide.fDestination && !aimedAtFloor && !crossedWater && !waterAbove(guide.fSurface->Point)) {
                     findLinkDrop();
                     if (!guide.fDropDestination && canDropIntoVoid && guide.fArc.back().fZ < feet.fZ - panicDepth)
                         guide.fDropDestination = controller.FindTeleportDrop(guide.fArc.back(), panicDepth, canPanicLink);
@@ -1548,9 +1574,18 @@ struct plOpenXRMovement::Impl
                 break;
             }
             if (vertical) {
-                findLinkDrop();
-                if (!guide.fDropDestination && canDropIntoVoid)
-                    guide.fDropDestination = controller.FindTeleportDrop(next, panicDepth, canPanicLink);
+                // A low hand can cast the entire arc below the surface.
+                if (swimming) {
+                    const auto sample = hsPoint3(from.fX, from.fY, feet.fZ - 1.f);
+                    if (const auto water = waterAbove(sample); water && tryWater(*water))
+                        break;
+                    break;
+                }
+                if (!crossedWater) {
+                    findLinkDrop();
+                    if (!guide.fDropDestination && canDropIntoVoid)
+                        guide.fDropDestination = controller.FindTeleportDrop(next, panicDepth, canPanicLink);
+                }
                 break;
             }
             guide.fArc.push_back(next);
@@ -1656,7 +1691,7 @@ struct plOpenXRMovement::Impl
             hsStatusMessage("OpenXR movement: teleported across a subworld boundary.");
             return true;
         }
-        if (!preview->fDestination && !preview->fDropDestination && !preview->fLadder) {
+        if (!preview->fDestination && !preview->fDropDestination && !preview->fLadder && !preview->fSwim) {
             controller->FindTeleportLadder(preview->fArc.front(), preview->fAimDirection, true);
             if (preview->fSurface)
                 controller->FindTeleportDestination(*preview->fSurface, preview->fArc.front(), true);
@@ -1664,6 +1699,27 @@ struct plOpenXRMovement::Impl
         }
         // Confirm that the exact shot shown before release is still safe.
         const auto confirmed = TraceTeleportGuide(*controller, preview->fArc.front(), preview->fAimDirection);
+        if (preview->fSwim) {
+            const auto& swim = confirmed.fSwim;
+            if (!swim || swim->fWater != preview->fSwim->fWater ||
+                hsVector3(&swim->fDestination, &preview->fSwim->fDestination).MagnitudeSquared() >= .01f)
+                return false;
+            const auto* object = swim->fWater ? plSceneObject::ConvertNoRef(swim->fWater->ObjectIsLoaded()) : nullptr;
+            auto* region = object ? plSwimRegionInterface::ConvertNoRef(
+                object->GetGenericInterface(plSwimRegionInterface::Index())) : nullptr;
+            if ((swim->fWater && !region) || !controller->TeleportTo(swim->fDestination))
+                return false;
+            auto* brain = plAvBrainSwim::ConvertNoRef(fLocalAvatar->GetCurrentBrain());
+            if (!brain && region) {
+                brain = new plAvBrainSwim();
+                fLocalAvatar->PushBrain(brain);
+            }
+            if (brain)
+                brain->SetTeleportSurface(region, swim->fSurfaceHeight);
+            hsStatusMessage(region ? "OpenXR movement: teleported to swimming water."
+                                   : "OpenXR movement: teleported onto shore.");
+            return true;
+        }
         if (preview->fLadder) {
             const auto& ladder = confirmed.fLadder;
             if (!ladder || ladder->fEntry != preview->fLadder->fEntry || ladder->fExit != preview->fLadder->fExit ||
@@ -1734,9 +1790,13 @@ struct plOpenXRMovement::Impl
     {
         auto* controller = GetLocalController();
         auto* camera = plVirtualCam1::Instance();
-        const auto* brain = controller ? plAvBrainHuman::ConvertNoRef(fLocalAvatar->GetCurrentBrain()) : nullptr;
+        auto* current = controller ? fLocalAvatar->GetCurrentBrain() : nullptr;
+        auto* swim = plAvBrainSwim::ConvertNoRef(current);
+        const auto* brain = plAvBrainHuman::ConvertNoRef(swim ? fLocalAvatar->GetNextBrain(swim) : current);
+        const bool swimming = swim && swim->IsSwimming();
         const bool avatarView = camera &&
-            (ShouldKeepAvatarView(*camera) ||
+            ((swimming && fWantsFirstPerson && !camera->HasScriptedCameraOverride()) ||
+             ShouldKeepAvatarView(*camera) ||
              (camera->Is1stPersonCamera() && !camera->HasScriptedCamera() && !fAnimatedTrackingOrigin));
         const bool canUseVRLocomotion = fStereo && fRoomScaleHead && fTrackingCenter && brain &&
             controller->IsEnabled() && !controller->IsSeeking() && !fLocalAvatar->IsInputSuspended() &&
@@ -1744,9 +1804,9 @@ struct plOpenXRMovement::Impl
         // Platform riding can cover an entire arena. A collision-checked
         // teleport can start there even when room-scale walking is suspended.
         const bool teleported = UpdateTeleport(controller, canUseVRLocomotion &&
-            brain->CanTeleport());
+            (swim ? swim->CanTeleport() : brain->CanTeleport()));
         hsVector3 worldDisplacement(0.f, 0.f, 0.f);
-        if (canUseVRLocomotion && !teleported && brain->CanWalkRoomScale()) {
+        if (canUseVRLocomotion && !teleported && !swimming && brain->CanWalkRoomScale()) {
             if (fLastRoomScaleHead) {
                 hsVector3 step = *fRoomScaleHead - *fLastRoomScaleHead;
                 step.fY = 0.f;
@@ -2701,7 +2761,8 @@ struct plOpenXRMovement::Impl
             ResetHandPoses();
             return;
         }
-        const bool animate = ShouldFollowAvatarAnimation() && !CanAimWhileSeated();
+        const bool teleportSwimming = cyMisc::fVRSettings.fTeleportMovement && IsSwimming();
+        const bool animate = ShouldFollowAvatarAnimation() && !CanAimWhileSeated() && !teleportSwimming;
         if (animate != fHandsFollowAnimation) {
             fHandsFollowAnimation = animate;
             fHandBlendStart = displayTime;
@@ -3199,7 +3260,9 @@ struct plOpenXRMovement::Impl
                         warning->fZ = guide.fArc.front().fZ;
                     fStereo->DrawTeleportGuide(guide.fArc, simToWorld, surface ? &surface->Point : nullptr,
                                                surface ? &surface->Normal : nullptr, warning ? &*warning : nullptr,
-                                               guide.fLadder ? &guide.fLadder->fAimPoint : nullptr);
+                                               guide.fLadder ? &guide.fLadder->fAimPoint : nullptr,
+                                               guide.fSwim ? &guide.fSwim->fMarker : nullptr,
+                                               guide.fSwim && guide.fSwim->fWater);
                 }
             }
             fStereo->DrawMotionVignette(fMotionVignette * .82f);
