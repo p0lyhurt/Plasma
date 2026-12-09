@@ -232,6 +232,7 @@ public:
     virtual void EnterAge(bool reSpawn);
     void LeaveAge() override;
     virtual void PanicLink(bool playLinkOutAnim = true);
+    bool CanPanicLink() const { return !fDontPanicLink && !fAlreadyPanicLinking; }
     virtual void PersonalLink();
 
     bool ToggleDontPanicLinkFlag() { fDontPanicLink = fDontPanicLink ? false : true; return fDontPanicLink; }

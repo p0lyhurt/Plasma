@@ -80,7 +80,14 @@ class LiveBahroCaves(ptResponder):
             pages += ["BlueSpiralCave"]
 
         PtDebugPrint("LiveBahroCaves.OnInit(): paging in: %s" % (pages))
+        self.cavePages = pages
         PtPageInNode(pages)
+
+    def OnPageLoad(self, what, room):
+        registerLink = globals().get("PtRegisterVRTeleportLinkRegion")
+        if registerLink and what == kLoaded and room in getattr(self, "cavePages", ()):
+            region = PtFindSceneobject("LinkOutRgn", PtGetAgeName())
+            registerLink(region.getKey())
 
 
 #    def OnFirstUpdate(self):

@@ -58,7 +58,7 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "plAnimation/plMatrixChannel.h"
 
 // Gravity constants
-#define kGravity -32.174f
+constexpr float kGravity = -plPhysicalControllerCore::kGravityMagnitude;
 #define kTerminalVelocity kGravity
 
 static inline hsVector3 GetYAxis(hsMatrix44 &mat) { return hsVector3(mat.fMap[1][0], mat.fMap[1][1], mat.fMap[1][2]); }
@@ -82,7 +82,7 @@ plPhysicalControllerCore::plPhysicalControllerCore(plKey OwnerSceneObject, float
     fPrevSubworldW2L.Reset();
 }
 
-const plCoordinateInterface* plPhysicalControllerCore::GetSubworldCI()
+const plCoordinateInterface* plPhysicalControllerCore::GetSubworldCI() const
 {
     if (fWorldKey)
     {
@@ -139,6 +139,44 @@ bool plPhysicalControllerCore::ApplyHeadingDelta(float deltaAngle)
     // movement velocity or detect a warp. Some avatar transforms are delayed.
     owner->FlushTransform();
     return fLastGlobalLoc.Compare(coords->GetLocalToWorld(), 0.0001f);
+}
+
+bool plPhysicalControllerCore::TeleportTo(const hsPoint3& position, std::optional<float> heading,
+                                          const plKey* destinationWorld)
+{
+    if (!IsEnabled() || IsSeeking() || !fOwner)
+        return false;
+    auto* owner = plSceneObject::ConvertNoRef(fOwner->ObjectIsLoaded());
+    const auto* coords = owner ? owner->GetCoordinateInterface() : nullptr;
+    if (!coords || !fLastGlobalLoc.Compare(coords->GetLocalToWorld(), 0.0001f))
+        return false;
+
+    if (destinationWorld && *destinationWorld != GetSubworld()) {
+        const auto* world = *destinationWorld ? plSceneObject::ConvertNoRef((*destinationWorld)->ObjectIsLoaded()) : nullptr;
+        if (*destinationWorld && (!world || !world->GetCoordinateInterface()))
+            return false;
+        SetSubworld(*destinationWorld);
+    }
+
+    hsMatrix44 destination;
+    if (heading) {
+        const hsVector3 up(0.f, 0.f, 1.f);
+        hsQuat(*heading, &up).MakeMatrix(&destination);
+    } else {
+        fLocalRotation.MakeMatrix(&destination);
+    }
+    destination.SetTranslate(&position);
+    if (const auto* subworld = GetSubworldCI()) {
+        fPrevSubworldW2L = subworld->GetWorldToLocal();
+        destination = subworld->GetLocalToWorld() * destination;
+    }
+    // Update the actor immediately so it doesn't sweep through the skipped space.
+    SetGlobalLoc(destination, false);
+    SetLinearVelocity({ 0.f, 0.f, 0.f });
+    ResetAchievedLinearVelocity();
+    ISendCorrectionMessages(true);
+    owner->FlushTransform();
+    return true;
 }
 
 void plPhysicalControllerCore::IApply(float delSecs)
@@ -516,11 +554,9 @@ void plWalkingStrategy::Apply(float delSecs)
     fContacts.clear();
     fFlags &= ~kResetMask;
 
-    uint32_t simGroups = (1 << plSimDefs::kGroupStatic) |
-                         (1 << plSimDefs::kGroupDynamic) |
-                         (1 << plSimDefs::kGroupAvatarBlocker);
-    if (!fController->IsSeeking())
-        simGroups |= (1 << plSimDefs::kGroupExcludeRegion);
+    uint32_t simGroups = plPhysicalControllerCore::kWalkCollisionGroups;
+    if (fController->IsSeeking())
+        simGroups &= ~(1 << plSimDefs::kGroupExcludeRegion);
     uint32_t result = fController->Move(velocity, delSecs, (plSimDefs::Group)simGroups);
     if (result & plPhysicalControllerCore::kBottom)
         fFlags |= kGroundContact;

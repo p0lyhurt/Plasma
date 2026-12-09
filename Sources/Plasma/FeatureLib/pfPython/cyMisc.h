@@ -921,6 +921,7 @@ public:
         bool fFollowAnimations = true;
         bool fMotionVignette = false;
         bool fLeftHandPointer = false;
+        bool fTeleportMovement = false;
         int fSnapDegrees = 30;
         int fSmoothDegreesPerSecond = 115;
         int fSeatedHeightCm = 0;

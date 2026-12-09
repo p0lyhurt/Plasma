@@ -82,6 +82,7 @@ public:
 
     bool IsMovementZeroBlend();
     bool CanWalkRoomScale() const;
+    bool CanTeleport() const;
     void TurnToPoint(hsPoint3 point);   
     bool RunStandardBehaviors(double timeNow, float elapsed);
     void SetStartedTurning(double when);

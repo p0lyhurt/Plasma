@@ -95,11 +95,27 @@ public:
     // Local Sim Position
     void GetPositionSim(hsPoint3& pos) override;
     void SetPositionSim(const hsPoint3& pos) override;
+    std::optional<plControllerHitRecord> TraceTeleportSegment(const hsPoint3& start,
+                                                              const hsPoint3& end) const override;
+    bool IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const override;
+    std::optional<hsPoint3> FindTeleportDestination(const plControllerHitRecord& surface,
+                                                    const hsPoint3& aimOrigin,
+                                                    bool logFailure) const override;
+    std::optional<hsPoint3> FindTeleportDrop(const hsPoint3& end, float dropDepth,
+                                             bool canPanicLink,
+                                             bool requireLinkRegion) const override;
 
     /** Moves the controller using a collide and slide algorithm. */
     Collisions Move(const hsVector3& displacement, float delSecs, plSimDefs::Group colGroups) override;
 
 protected:
+    struct SubworldRoute;
+    std::optional<hsPoint3> IFindTeleportDestination(const plControllerHitRecord& surface,
+                                                     const hsPoint3& aimOrigin,
+                                                     bool logFailure, const SubworldRoute* route) const;
+    std::optional<hsPoint3> IFindTeleportDrop(const hsPoint3& end, float dropDepth, bool canPanicLink,
+                                             bool requireLinkRegion, const SubworldRoute* route) const;
+
     [[nodiscard]]
     std::vector<plControllerHitRecord> ISweepMulti(const hsPoint3& origin,
                                                    const hsVector3& dir,

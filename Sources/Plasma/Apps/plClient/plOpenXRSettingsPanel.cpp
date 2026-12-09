@@ -37,7 +37,7 @@ constexpr int kSliderWidth = (kSize - 2 * kMargin - kSliderGap) / kSliderColumns
 constexpr int kSliderPitch = kSliderWidth + kSliderGap;
 constexpr int kTrackWidth = kSliderWidth - 24;
 constexpr int kToggleStartY = 251;
-constexpr int kToggleRow = 35;
+constexpr int kToggleRow = 29;
 constexpr int kButtonsY = 438;
 constexpr int kButtonWidth = 144;
 constexpr int kButtonHeight = 46;
@@ -74,6 +74,7 @@ constexpr std::array kToggles{
     Toggle{ "Camera follows avatar during interactions", &Settings::fFollowAnimations },
     Toggle{ "Motion vignette", &Settings::fMotionVignette },
     Toggle{ "Left-hand pointer", &Settings::fLeftHandPointer },
+    Toggle{ "Teleport movement", &Settings::fTeleportMovement },
 };
 
 constexpr std::array kButtons{ "Recenter view", "Resume Uru", "Go Back" };
@@ -132,12 +133,15 @@ void plOpenXRSettingsPanel::LoadSettings()
         ++count;
     stream >> std::ws;
     // Older files contain the first three switches, or four switches plus three sliders.
-    const size_t savedSwitches = kToggles.size() - 1;
+    constexpr size_t savedSwitches = 4;
     constexpr size_t legacySliders = 3;
     const size_t legacySize = savedSwitches + legacySliders;
+    const size_t beforeTeleport = values.size() - 1;
     const size_t switches = count == 3 ? count : savedSwitches;
-    if (!stream.eof() || (count != 3 && count != legacySize && count != legacySize + 1 && count != values.size()) ||
+    if (!stream.eof() || (count != 3 && count != legacySize && count != legacySize + 1 &&
+                         count != beforeTeleport && count != values.size()) ||
         (count > legacySize && values[legacySize] != 0 && values[legacySize] != 1) ||
+        (count == values.size() && values.back() != 0 && values.back() != 1) ||
         !std::all_of(values.begin(), values.begin() + switches, [](int value) { return value == 0 || value == 1; }))
         return;
 
@@ -150,12 +154,13 @@ void plOpenXRSettingsPanel::LoadSettings()
         }
     }
     settings.fLeftHandPointer = count > legacySize && values[legacySize] == 1;
-    if (count == values.size()) {
+    if (count >= beforeTeleport) {
         for (size_t i = legacySliders; i < kSliders.size(); ++i) {
             const auto& slider = kSliders[i];
             settings.*slider.fValue = std::clamp(values[savedSwitches + i + 1], slider.fMin, slider.fMax);
         }
     }
+    settings.fTeleportMovement = count == values.size() && values.back() == 1;
 }
 
 void plOpenXRSettingsPanel::SaveChanges()
@@ -166,11 +171,12 @@ void plOpenXRSettingsPanel::SaveChanges()
     const auto& settings = cyMisc::fVRSettings;
     const auto temporary = SettingsFile("vr-options.cfg.tmp");
     if (auto* file = plFileSystem::Open(temporary, "w")) {
-        const bool wrote = std::fprintf(file, "%d %d %d %d %d %d %d %d %d %d %d\n", settings.fHeadSteering,
+        const bool wrote = std::fprintf(file, "%d %d %d %d %d %d %d %d %d %d %d %d\n", settings.fHeadSteering,
                                         settings.fSnapTurning, settings.fFollowAnimations, settings.fMotionVignette,
                                         settings.fSnapDegrees, settings.fSmoothDegreesPerSecond, settings.fSeatedHeightCm,
                                         settings.fLeftHandPointer, settings.fMiniKISizePercent,
-                                        settings.fCameraTransitionMs, settings.fInteractionSmoothingMs) > 0;
+                                        settings.fCameraTransitionMs, settings.fInteractionSmoothingMs,
+                                        settings.fTeleportMovement) > 0;
         if (std::fclose(file) == 0 && wrote && plFileSystem::Move(temporary, SettingsFile("vr-options.cfg"))) {
             fUnsaved = false;
             return;
@@ -229,22 +235,29 @@ plDynamicTextMap& plOpenXRSettingsPanel::GetImage()
         fImage.FillRect(trackStart, trackY, kTrackWidth, 3, track);
         fImage.FillRect(knob - 5, trackY - 6, 11, 15, accent);
     }
-    fImage.SetFont("Arial", 16);
+    fImage.SetFont("Arial", 15);
+    constexpr int kToggleHeight = kToggleRow - 4;
+    constexpr int kCheckSize = 19;
     for (int i = 0; i < static_cast<int>(kToggles.size()); ++i) {
         const auto& toggle = kToggles[i];
         const int y = kToggleStartY + i * kToggleRow;
+        const int checkY = y + (kToggleHeight - kCheckSize) / 2;
         const bool enabled = settings.*toggle.fValue;
-        fImage.FillRect(kMargin, y, kSize - 2 * kMargin, kToggleRow - 4, highlighted(kFirstToggle + i) ? hover : surface);
-        fImage.FillRect(kTrackStart, y + 7, 20, 20, enabled ? accent : light);
-        fImage.FrameRect(kTrackStart, y + 7, 20, 20, accent);
+        fImage.FillRect(kMargin, y, kSize - 2 * kMargin, kToggleHeight, highlighted(kFirstToggle + i) ? hover : surface);
+        fImage.FillRect(kTrackStart, checkY, kCheckSize, kCheckSize, enabled ? accent : light);
+        fImage.FrameRect(kTrackStart, checkY, kCheckSize, kCheckSize, accent);
         if (enabled) {
             for (int j = 0; j < 5; ++j)
-                fImage.FillRect(kTrackStart + 4 + j, y + 16 + j, 2, 3, light);
+                fImage.FillRect(kTrackStart + 4 + j, checkY + 8 + j, 2, 3, light);
             for (int j = 0; j < 8; ++j)
-                fImage.FillRect(kTrackStart + 8 + j, y + 20 - j, 2, 3, light);
+                fImage.FillRect(kTrackStart + 8 + j, checkY + 12 - j, 2, 3, light);
         }
-        drawText(kTrackStart + 32, y + 5, toggle.fLabel);
+        const ST::string label(toggle.fLabel);
+        uint16_t labelHeight;
+        fImage.CalcStringWidth(label, &labelHeight);
+        drawText(kTrackStart + 32, y + std::max(0, (kToggleHeight - labelHeight) / 2), label);
     }
+    fImage.SetFont("Arial", 16);
     for (int i = 0; i < static_cast<int>(kButtons.size()); ++i) {
         const int x = kMargin + i * (kButtonWidth + kButtonGap);
         const bool resume = i == 1;

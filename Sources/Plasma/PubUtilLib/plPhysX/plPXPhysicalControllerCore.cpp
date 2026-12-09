@@ -50,6 +50,10 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "plSimulationMgr.h"
 
 #include <cmath>
+#include <limits>
+#include <queue>
+
+#include <extensions/PxShapeExt.h>
 
 #include "hsMath.h"
 
@@ -59,9 +63,12 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "pnSceneObject/plSimulationInterface.h"
 
 #include "plAvatar/plArmatureMod.h"
+#include "plAvatar/plAvBrainHuman.h"
 #include "plDrawable/plDrawableGenerator.h"
 #include "plMessage/plCollideMsg.h"
 #include "plModifier/plDetectorLog.h"
+#include "plModifier/plLogicModifier.h"
+#include "plPhysical/plCollisionDetector.h"
 #include "plPhysical/plPhysicalProxy.h"
 #include "plStatusLog/plStatusLog.h"
 #include "plSurface/hsGMaterial.h"      // For our proxy
@@ -485,6 +492,645 @@ void plPXPhysicalControllerCore::GetPositionSim(hsPoint3& pos)
 void plPXPhysicalControllerCore::SetPositionSim(const hsPoint3& pos)
 {
     fController->setFootPosition(plPXConvert::ExtPoint(pos));
+}
+
+static physx::PxQueryFilterData WalkingQueryFilter(uint32_t groups = plPhysicalControllerCore::kWalkCollisionGroups)
+{
+    plPXFilterData data;
+    data.SetGroups(groups);
+    return physx::PxQueryFilterData(data, physx::PxQueryFlag::eSTATIC |
+        physx::PxQueryFlag::eDYNAMIC | physx::PxQueryFlag::ePREFILTER);
+}
+
+class plPXTeleportPathFilter : public plPXControllerFilterCallback
+{
+public:
+    explicit plPXTeleportPathFilter(bool allowPanicLink = true) : fAllowPanicLink(allowPanicLink) { }
+
+    physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData& data,
+                                          const physx::PxShape* shape,
+                                          const physx::PxRigidActor* actor,
+                                          physx::PxHitFlags& flags) override
+    {
+        const auto result = plPXControllerFilterCallback::preFilter(data, shape, actor, flags);
+        if (result == physx::PxQueryHitType::eNONE)
+            return result;
+
+        const auto* physical = static_cast<plPXActorData*>(actor->userData)->GetPhysical();
+        // A released exclusion region is a detector. PhysX cannot switch a
+        // triangle mesh to a trigger shape, so its shape flags can stay solid.
+        if (physical->GetGroup() != plSimDefs::kGroupDetector)
+            return result;
+        const auto key = physical->GetObjectKey();
+        const auto* region = key ? plSceneObject::ConvertNoRef(key->ObjectIsLoaded()) : nullptr;
+        if (!region)
+            return physx::PxQueryHitType::eNONE;
+        if (fAllowPanicLink && region->GetModifierByType(plPanicLinkRegion::Index()))
+            return physx::PxQueryHitType::eBLOCK;
+        for (size_t i = 0; i < region->GetNumModifiers(); ++i) {
+            const auto* logic = plLogicModifier::ConvertNoRef(region->GetModifier(i));
+            if (logic && logic->IsVRTeleportLinkRegion() && !logic->Disabled())
+                return physx::PxQueryHitType::eBLOCK;
+        }
+        return physx::PxQueryHitType::eNONE;
+    }
+
+private:
+    bool fAllowPanicLink;
+};
+
+static std::optional<plControllerHitRecord> TraceTeleportSegmentInScene(const physx::PxScene& scene,
+                                                                        const hsPoint3& start, const hsPoint3& end,
+                                                                        const std::vector<plKey>* guards = nullptr)
+{
+    const hsVector3 displacement(&end, &start);
+    const float length = displacement.Magnitude();
+    if (length < .001f)
+        return std::nullopt;
+    physx::PxRaycastBuffer result;
+    class RayFilter : public plPXControllerFilterCallback
+    {
+    public:
+        explicit RayFilter(const std::vector<plKey>* guards) : fGuards(guards) { }
+
+        physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData& data, const physx::PxShape* shape,
+                                              const physx::PxRigidActor* actor, physx::PxHitFlags& flags) override
+        {
+            const auto result = plPXControllerFilterCallback::preFilter(data, shape, actor, flags);
+            if (result == physx::PxQueryHitType::eNONE || !fGuards || fGuards->empty())
+                return result;
+            const auto* physical = static_cast<const plPXActorData*>(actor->userData)->GetPhysical();
+            const auto key = physical->GetObjectKey();
+            return std::find(fGuards->begin(), fGuards->end(), key) != fGuards->end() ? physx::PxQueryHitType::eNONE : result;
+        }
+
+    private:
+        const std::vector<plKey>* fGuards;
+    } filter(guards);
+    if (!scene.raycast(plPXConvert::Point(start), plPXConvert::Vector(displacement / length),
+                                         length, result, physx::PxHitFlag::eDEFAULT, WalkingQueryFilter(), &filter) ||
+        !result.hasBlock)
+        return std::nullopt;
+    const auto& hit = result.block;
+    auto* actor = static_cast<plPXActorData*>(hit.actor->userData);
+    return plControllerHitRecord(actor->GetPhysical()->GetKey(), plPXConvert::Point(hit.position),
+                                 plPXConvert::Vector(hit.normal), {}, hit.distance);
+}
+
+std::optional<plControllerHitRecord> plPXPhysicalControllerCore::TraceTeleportSegment(const hsPoint3& start,
+                                                                                      const hsPoint3& end) const
+{
+    return TraceTeleportSegmentInScene(*fController->getScene(), start, end);
+}
+
+struct plPXPhysicalControllerCore::SubworldRoute
+{
+    physx::PxScene* fDestinationScene;
+    hsMatrix44 fToDestination;
+    hsMatrix44 fToSource;
+    hsPoint3 fBoundary;
+    hsVector3 fDirection;
+
+    float DistanceFromBoundary(const hsPoint3& point) const
+    {
+        return hsVector3(&point, &fBoundary) * fDirection;
+    }
+
+    std::optional<plControllerHitRecord> TraceDestination(const hsPoint3& from, const hsPoint3& to) const
+    {
+        auto hit = TraceTeleportSegmentInScene(*fDestinationScene, fToDestination * from, fToDestination * to);
+        if (hit) {
+            hit->Point = fToSource * hit->Point;
+            hit->Normal = fToSource * hit->Normal;
+        }
+        return hit;
+    }
+};
+
+bool plPXPhysicalControllerCore::IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const
+{
+    return surface.Normal.fZ >= fController->getSlopeLimit();
+}
+
+std::optional<hsPoint3> plPXPhysicalControllerCore::FindTeleportDestination(const plControllerHitRecord& surface,
+                                                                            const hsPoint3& aimOrigin,
+                                                                            bool logFailure) const
+{
+    return IFindTeleportDestination(surface, aimOrigin, logFailure, nullptr);
+}
+
+std::optional<hsPoint3> plPXPhysicalControllerCore::IFindTeleportDestination(const plControllerHitRecord& surface,
+                                                                             const hsPoint3& aimOrigin,
+                                                                             bool logFailure,
+                                                                             const SubworldRoute* route) const
+{
+    const hsPoint3 start = plPXConvert::ExtPoint(fController->getFootPosition());
+    const hsVector3 horizontal(surface.Point.fX - start.fX, surface.Point.fY - start.fY, 0.f);
+    const float distance = horizontal.Magnitude();
+    plKey routeBlocker;
+    const auto reject = [&](const char* reason, const plKey& blocker = {}) -> std::optional<hsPoint3> {
+        if (logFailure)
+            hsStatusMessageF("OpenXR movement: teleport blocked by {} (target {}, obstacle {}, range {.1f} ft, "
+                             "rise {.1f} ft, normal z {.2f}).", reason,
+                             surface.PhysHit ? surface.PhysHit->GetName() : ST::string{},
+                             blocker ? blocker->GetName() : ST::string{},
+                             distance, surface.Point.fZ - start.fZ, surface.Normal.fZ);
+        return std::nullopt;
+    };
+    const float minUp = fController->getSlopeLimit();
+    if (!IsTeleportSurfaceWalkable(surface))
+        return reject("the landing slope");
+
+    constexpr float kGroundSampleSpacing = .45f;
+    constexpr float kFloorClearance = .08f;
+    constexpr float kJumpRise = 4.f;
+    constexpr float kShallowJumpDrop = 16.f;
+    constexpr float kJumpReach = 24.f;
+    constexpr float kJumpReachPerFootDown = .5f;
+    constexpr float kMaxJumpReach = 56.f;
+    const float step = fController->getStepOffset();
+    const float maxRise = step + .16f;
+    const float maxDrop = step + kGroundSampleSpacing * std::sqrt(1.f - minUp * minUp) / minUp;
+    // Account for the rough triangles the walking capsule normally rides over.
+    const float minRouteUp = std::min(minUp, .5f);
+    const auto footHeight = [this, kFloorClearance](const plControllerHitRecord& ground) {
+        return ground.Point.fZ + (fRadius + kContactOffset) * (1.f / ground.Normal.fZ - 1.f) + kFloorClearance;
+    };
+    if (distance < kGroundSampleSpacing)
+        return std::nullopt;
+    const hsVector3 direction = horizontal / distance;
+    auto* scene = fController->getScene();
+    plPXTeleportPathFilter filter;
+    const auto query = WalkingQueryFilter(kWalkCollisionGroups | (1 << plSimDefs::kGroupDetector));
+    const float seamWidth = fRadius + kContactOffset + step;
+    const auto sweepHits = [&](const physx::PxCapsuleGeometry& capsule, const physx::PxTransform& pose,
+                               const physx::PxVec3& axis, float distance) {
+        if (distance <= .001f)
+            return false;
+        const auto sweep = [&](const physx::PxScene& sweepScene, const physx::PxTransform& sweepPose,
+                               const physx::PxVec3& direction) {
+            physx::PxSweepBuffer hit;
+            const bool blocked = sweepScene.sweep(capsule, sweepPose, direction, distance, hit,
+                                                  physx::PxHitFlag::eDEFAULT, query, &filter);
+            if (logFailure && blocked && hit.hasBlock)
+                routeBlocker = static_cast<const plPXActorData*>(hit.block.actor->userData)->GetPhysical()->GetKey();
+            return blocked;
+        };
+        if (!route)
+            return sweep(*scene, pose, axis);
+
+        const float from = route->DistanceFromBoundary(plPXConvert::Point(pose.p));
+        const float to = route->DistanceFromBoundary(plPXConvert::Point(pose.p + axis * distance));
+        if (std::min(from, to) <= seamWidth && sweep(*scene, pose, axis))
+            return true;
+        if (std::max(from, to) < -seamWidth)
+            return false;
+        // Physics subworlds use the same vertical axis. Transform the capsule
+        // center and sweep direction into the destination simulation.
+        auto localPose = pose;
+        localPose.p = plPXConvert::Point(route->fToDestination * plPXConvert::Point(pose.p));
+        return sweep(*route->fDestinationScene, localPose,
+                     plPXConvert::Vector(route->fToDestination * plPXConvert::Vector(axis)));
+    };
+    struct RoutePoint
+    {
+        hsPoint3 fFeet;
+        float fGroundHeight;
+    };
+    const auto routeCapsule = [&](const hsPoint3& foot) {
+        auto [capsule, pose] = IGetCapsule(foot);
+        const float soleLift = std::min(step, capsule.halfHeight);
+        capsule.halfHeight -= soleLift * .5f;
+        pose.p.z += soleLift * .5f;
+        return std::make_tuple(capsule, pose);
+    };
+    const auto traceClearance = [&](const hsPoint3& from, const hsPoint3& to, const hsVector3& heading,
+                                    float span) -> const char* {
+        auto [capsule, pose] = routeCapsule(from);
+        // Sweep up, across and down, including the full headroom check for a
+        // jump. A diagonal sweep downhill can graze otherwise walkable ground.
+        const physx::PxVec3 up(0.f, 0.f, 1.f);
+        const float clearance = std::max(from.fZ, to.fZ);
+        const float rise = clearance - from.fZ;
+        const float fall = clearance - to.fZ;
+        if (sweepHits(capsule, pose, up, rise))
+            return "overhead clearance along the route";
+        pose.p.z += rise;
+        const auto horizontalStep = plPXConvert::Vector(heading);
+        if (sweepHits(capsule, pose, horizontalStep, span))
+            return "avatar clearance along the route";
+        pose.p += horizontalStep * span;
+        if (sweepHits(capsule, pose, -up, fall))
+            return "avatar clearance at a step down";
+        return nullptr;
+    };
+    const auto traceStep = [&](RoutePoint& previous, hsPoint3 above, const hsVector3& heading,
+                               float stride, bool exactLanding) -> const char* {
+        // A dock can sit a step above or below the moving floor. Keep the
+        // extra vertical search local to the authored boundary.
+        const float stepTolerance = route && std::abs(route->DistanceFromBoundary(above)) <= seamWidth ? step : 0.f;
+        above.fZ = previous.fGroundHeight + maxRise + stepTolerance;
+        const hsVector3 down(0.f, 0.f, maxRise + maxDrop + 2.f * stepTolerance);
+        const auto probe = [&](const hsPoint3& point) {
+            if (!route)
+                return TraceTeleportSegment(point, point - down);
+            const float offset = route->DistanceFromBoundary(point);
+            const bool arrived = offset >= 0.f || exactLanding;
+            auto ground = arrived ? route->TraceDestination(point, point - down)
+                                  : TraceTeleportSegment(point, point - down);
+            if (!exactLanding && std::abs(offset) <= seamWidth && (!ground || ground->Normal.fZ < minRouteUp))
+                ground = arrived ? TraceTeleportSegment(point, point - down)
+                                 : route->TraceDestination(point, point - down);
+            return ground;
+        };
+        auto ground = probe(above);
+        const auto hasSupport = [minRouteUp](const auto& sample) { return sample && sample->Normal.fZ >= minRouteUp; };
+        if (exactLanding && !hasSupport(ground) && surface.Point.fZ <= above.fZ && surface.Point.fZ >= above.fZ - down.fZ)
+            ground = surface;
+        if (!exactLanding && !hasSupport(ground)) {
+            // A narrow seam can be unsupported at the center while still
+            // supporting the walking capsule just to either side.
+            const auto crossTrack = heading % hsVector3(0.f, 0.f, 1.f);
+            for (const float width : { std::min(.2f, fRadius * .25f), std::min(.45f, fRadius * .5f) }) {
+                const auto offset = crossTrack * width;
+                for (const auto& point : { above + offset, above - offset }) {
+                    auto neighbor = probe(point);
+                    if (!hasSupport(neighbor))
+                        continue;
+                    const auto lateral = neighbor->Point - above;
+                    const float z = neighbor->Point.fZ + (neighbor->Normal.fX * lateral.fX +
+                                                         neighbor->Normal.fY * lateral.fY) / neighbor->Normal.fZ;
+                    if (z < above.fZ - down.fZ || z > above.fZ)
+                        continue;
+                    neighbor->Point.Set(above.fX, above.fY, z);
+                    ground = std::move(neighbor);
+                    break;
+                }
+                if (hasSupport(ground))
+                    break;
+            }
+        }
+        if (!ground || ground->Normal.fZ < minRouteUp)
+            return "a gap or steep face on the route";
+
+        hsPoint3 next = ground->Point;
+        next.fZ = footHeight(*ground);
+        if (const auto* failure = traceClearance(previous.fFeet, next, heading, stride))
+            return failure;
+        previous = { next, ground->Point.fZ };
+        return nullptr;
+    };
+    const auto traceLeg = [&](RoutePoint& from, const hsPoint3& end, bool exactLanding,
+                              std::vector<RoutePoint>* history = nullptr) -> const char* {
+        const hsPoint3 startFeet = from.fFeet;
+        const hsVector3 delta(end.fX - startFeet.fX, end.fY - startFeet.fY, 0.f);
+        const float span = delta.Magnitude();
+        if (span < .001f)
+            return nullptr;
+        const hsVector3 heading = delta / span;
+        const int segments = static_cast<int>(std::ceil(span / kGroundSampleSpacing));
+        const float stride = span / segments;
+        for (int i = 1; i <= segments; ++i) {
+            if (const auto* failure = traceStep(from, startFeet + heading * (stride * i), heading, stride,
+                                                exactLanding && i == segments))
+                return failure;
+            if (history)
+                history->push_back(from);
+        }
+        return nullptr;
+    };
+
+    const auto hasClearLanding = [&](const hsPoint3& foot) {
+        if (route && route->DistanceFromBoundary(foot) < 0.f)
+            return false;
+        const auto [capsule, pose] = IGetCapsule(foot);
+        auto overlapQuery = query;
+        overlapQuery.flags |= physx::PxQueryFlag::eNO_BLOCK;
+        physx::PxOverlapBufferN<1> overlap;
+        if (!route)
+            return !scene->overlap(capsule, pose, overlap, overlapQuery, &filter);
+        auto localPose = pose;
+        localPose.p = plPXConvert::Point(route->fToDestination * plPXConvert::Point(pose.p));
+        return !route->fDestinationScene->overlap(capsule, localPose, overlap, overlapQuery, &filter);
+    };
+    const auto traceJump = [&](RoutePoint& from, hsPoint3 above, const plControllerHitRecord* target) {
+        const hsVector3 delta(above.fX - from.fFeet.fX, above.fY - from.fFeet.fY, 0.f);
+        const float span = delta.Magnitude();
+        if (span < kGroundSampleSpacing || span > kMaxJumpReach)
+            return false;
+        above.fZ = from.fGroundHeight + kJumpRise;
+        auto below = above;
+        below.fZ = std::min(surface.Point.fZ, from.fGroundHeight - kShallowJumpDrop) - kFloorClearance;
+        const auto support = target ? std::optional(*target) : TraceTeleportSegment(above, below);
+        if (!support || support->Normal.fZ < minUp)
+            return false;
+        const float height = support->Point.fZ - from.fGroundHeight;
+        if (height > kJumpRise || span > kJumpReach + std::max(0.f, -height) * kJumpReachPerFootDown)
+            return false;
+
+        // A level landing across a real gap can be jumpable. A solid wall
+        // between two pieces of continuous floor still needs a walking route.
+        if (std::abs(height) <= step) {
+            const float lowerFloor = std::min(from.fGroundHeight, support->Point.fZ);
+            const float probeStart = from.fGroundHeight + kJumpRise;
+            bool foundGap = false;
+            const int probes = static_cast<int>(std::ceil(span));
+            for (int i = 1; i < probes && !foundGap; ++i) {
+                auto probe = from.fFeet + delta * (static_cast<float>(i) / probes);
+                probe.fZ = probeStart;
+                auto limit = probe;
+                limit.fZ = lowerFloor - 1.5f;
+                const bool arrived = route && route->DistanceFromBoundary(probe) >= 0.f;
+                const auto floor = arrived ? route->TraceDestination(probe, limit) : TraceTeleportSegment(probe, limit);
+                foundGap = !floor || floor->Normal.fZ < minRouteUp;
+            }
+            if (!foundGap)
+                return false;
+        }
+
+        auto landing = support->Point;
+        landing.fZ = footHeight(*support);
+        if (!hasClearLanding(landing))
+            return false;
+        const auto finish = [&] {
+            from = { landing, support->Point.fZ };
+            return true;
+        };
+        const int segments = static_cast<int>(std::ceil(span / kGroundSampleSpacing));
+        const hsVector3 travel(&landing, &from.fFeet);
+        const auto hasClearFlight = [&](const auto& verticalOffset) {
+            auto previous = from.fFeet;
+            for (int i = 1; i <= segments; ++i) {
+                const float t = static_cast<float>(i) / segments;
+                auto next = from.fFeet + travel * t;
+                next.fZ = i == segments ? landing.fZ : from.fFeet.fZ + verticalOffset(t);
+                const hsVector3 segment(&next, &previous);
+                const float length = segment.Magnitude();
+                const auto [capsule, pose] = routeCapsule(previous);
+                if (next.fZ > from.fFeet.fZ + kJumpRise ||
+                    sweepHits(capsule, pose, plPXConvert::Vector(segment / length), length))
+                    return false;
+                previous = next;
+            }
+            return true;
+        };
+        if (height >= -kShallowJumpDrop) {
+            if (landing.fZ <= from.fFeet.fZ + kJumpRise && !traceClearance(from.fFeet, landing, delta / span, span))
+                return finish();
+            for (const float lift : { .8f, 1.6f, 2.4f, 3.2f }) {
+                if (hasClearFlight([&](float t) { return travel.fZ * t + 4.f * lift * t * (1.f - t); }))
+                    return finish();
+            }
+        } else {
+            // A long descent needs a real falling trajectory. Interpolating
+            // straight toward the landing cuts into the takeoff ledge.
+            constexpr float gravity = kGravityMagnitude;
+            constexpr float terminalSpeed = gravity;
+            const float drop = -travel.fZ;
+            for (const float launchSpeed : { 0.f, 8.f, 16.f }) {
+                const float terminalTime = (launchSpeed + terminalSpeed) / gravity;
+                const float terminalHeight = terminalTime * (launchSpeed - .5f * gravity * terminalTime);
+                const float flightTime = drop + terminalHeight > 0.f
+                    ? terminalTime + (drop + terminalHeight) / terminalSpeed
+                    : (launchSpeed + std::sqrt(launchSpeed * launchSpeed + 2.f * gravity * drop)) / gravity;
+                if (flightTime > plAvBrainHuman::kAirTimePanicThreshold)
+                    continue;
+                if (hasClearFlight([&](float fraction) {
+                    const float elapsed = flightTime * fraction;
+                    return elapsed <= terminalTime ? elapsed * (launchSpeed - .5f * gravity * elapsed)
+                                                   : terminalHeight - terminalSpeed * (elapsed - terminalTime);
+                }))
+                    return finish();
+            }
+        }
+        return false;
+    };
+
+    RoutePoint direct{ start, start.fZ };
+    std::vector<RoutePoint> prefix{ direct };
+    if (const auto* failure = traceLeg(direct, surface.Point, true, &prefix)) {
+        const auto directBlocker = routeBlocker;
+        if (route) {
+            // The avatar can jump across a detector seam even when a walking
+            // step at that seam has no support. Check both physics scenes.
+            for (auto takeoff : { direct, prefix.front() }) {
+                if (traceJump(takeoff, surface.Point, &surface))
+                    return takeoff.fFeet;
+            }
+        }
+        const bool crossed = route && route->DistanceFromBoundary(direct.fFeet) >= 0.f;
+        if (route && !crossed)
+            return reject(failure, directBlocker);
+        const float blockedAt = hsVector3(&direct.fFeet, &start) * direction;
+        const size_t backtrack = static_cast<size_t>(std::ceil(3.f * fRadius / kGroundSampleSpacing));
+        auto entryIndex = prefix.size() - 1 - std::min(prefix.size() - 1, backtrack);
+        if (crossed) {
+            while (route->DistanceFromBoundary(prefix[entryIndex].fFeet) < 0.f)
+                ++entryIndex;
+        }
+        const auto& entry = prefix[entryIndex];
+        // In a doorway the hand may already be lined up with an opening that
+        // lies off the straight route from the avatar's feet.
+        auto aligned = prefix.front();
+        bool found = !route && !traceLeg(aligned, aimOrigin, false) && !traceLeg(aligned, surface.Point, true) &&
+            std::abs(aligned.fGroundHeight - surface.Point.fZ) <= kFloorClearance;
+        if (found)
+            direct = aligned;
+
+        // Allow one jump across the blocked section, then walk the rest of
+        // the way if the landing is short of the selected destination.
+        for (const auto& takeoff : { direct, entry }) {
+            if (route || found)
+                break;
+            for (float ahead = 2.f; ahead <= kMaxJumpReach; ahead += 2.f) {
+                const float along = std::min(distance, blockedAt + ahead);
+                const bool atTarget = along == distance;
+                const auto touchdown = start + direction * along;
+                auto route = takeoff;
+                if (traceJump(route, touchdown, atTarget ? &surface : nullptr) &&
+                    !traceLeg(route, surface.Point, true) &&
+                    std::abs(route.fGroundHeight - surface.Point.fZ) <= kFloorClearance) {
+                    direct = route;
+                    found = true;
+                    break;
+                }
+                if (atTarget)
+                    break;
+            }
+        }
+
+        if (!found) {
+            // Each edge is a capsule-checked walking step. Backward and
+            // lateral steps let the avatar line up with a nearby opening.
+            constexpr float kCell = .30f;
+            constexpr int kBackCells = 14;
+            constexpr int kSideCells = 18;
+            constexpr int kColumns = 2 * kSideCells + 1;
+            constexpr int kBudget = 192;
+            struct Cell
+            {
+                int fForward;
+                int fSide;
+                RoutePoint fRoute;
+                float fCost;
+                float fScore;
+
+                bool operator<(const Cell& other) const { return fScore > other.fScore; }
+            };
+            const float entryAlong = hsVector3(&entry.fFeet, &start) * direction;
+            const float searchEnd = std::min(distance + 3.f, blockedAt + 8.f);
+            const float rejoinAt = std::min(distance - kCell, blockedAt + 2.f * fRadius);
+            const int lastRow = static_cast<int>(std::ceil((searchEnd - entryAlong) / kCell));
+            const auto sideways = direction % hsVector3(0.f, 0.f, 1.f);
+            const auto index = [kBackCells, kColumns, kSideCells](int forward, int side) {
+                return (forward + kBackCells) * kColumns + side + kSideCells;
+            };
+            std::vector<float> bestCost((lastRow + kBackCells + 1) * kColumns,
+                                        std::numeric_limits<float>::infinity());
+            bestCost[index(0, 0)] = 0.f;
+            std::priority_queue<Cell> frontier;
+            frontier.push({ 0, 0, entry, 0.f, 0.f });
+            constexpr int moves[][2]{
+                {1, 0}, {1, -1}, {1, 1}, {0, -1}, {0, 1}, {-1, 0}, {-1, -1}, {-1, 1}
+            };
+            for (int expanded = 0; expanded < kBudget && !frontier.empty();) {
+                const auto cell = frontier.top();
+                frontier.pop();
+                if (cell.fCost > bestCost[index(cell.fForward, cell.fSide)])
+                    continue;
+                ++expanded;
+                const float along = std::min(searchEnd, entryAlong + cell.fForward * kCell);
+                auto rejoin = cell.fRoute;
+                // A lateral step before the jam can already put the entire
+                // remaining leg through the opening at a better angle.
+                if ((along >= rejoinAt || (cell.fSide != 0 && along + 2.f * fRadius >= blockedAt)) &&
+                    !traceLeg(rejoin, surface.Point, true) &&
+                    std::abs(rejoin.fGroundHeight - surface.Point.fZ) <= kFloorClearance) {
+                    direct = rejoin;
+                    found = true;
+                    break;
+                }
+                for (const auto& move : moves) {
+                    const int forward = cell.fForward + move[0];
+                    const int side = cell.fSide + move[1];
+                    if (forward < -kBackCells || forward > lastRow || std::abs(side) > kSideCells)
+                        continue;
+                    const float progress = std::min(searchEnd, entryAlong + forward * kCell);
+                    const float across = side * kCell;
+                    const float cost = cell.fCost + std::hypot(progress - along, move[1] * kCell);
+                    auto& savedCost = bestCost[index(forward, side)];
+                    if (cost >= savedCost)
+                        continue;
+                    const auto point = start + direction * progress + sideways * across;
+                    // Once the direct route has crossed the actual doorway,
+                    // a detour can only continue on the destination side.
+                    if (route && route->DistanceFromBoundary(point) < 0.f)
+                        continue;
+                    auto neighbor = cell.fRoute;
+                    if (!traceLeg(neighbor, point, false)) {
+                        savedCost = cost;
+                        const float remaining = std::hypot(distance - progress, across);
+                        frontier.push({ forward, side, neighbor, cost + 1.25f * remaining });
+                    }
+                }
+            }
+        }
+        if (!found)
+            return reject(failure, directBlocker);
+    }
+    if (std::abs(direct.fGroundHeight - surface.Point.fZ) > kFloorClearance)
+        return reject("the landing being on a different surface");
+
+    if (!hasClearLanding(direct.fFeet))
+        return reject("avatar clearance at the landing");
+    return direct.fFeet;
+}
+
+std::optional<hsPoint3> plPXPhysicalControllerCore::FindTeleportDrop(const hsPoint3& end, float dropDepth,
+                                                                     bool canPanicLink,
+                                                                     bool requireLinkRegion) const
+{
+    return IFindTeleportDrop(end, dropDepth, canPanicLink, requireLinkRegion, nullptr);
+}
+
+std::optional<hsPoint3> plPXPhysicalControllerCore::IFindTeleportDrop(const hsPoint3& end, float dropDepth,
+                                                                      bool canPanicLink,
+                                                                      bool requireLinkRegion,
+                                                                      const SubworldRoute* route) const
+{
+    const auto start = plPXConvert::ExtPoint(fController->getFootPosition());
+    const hsVector3 horizontal(end.fX - start.fX, end.fY - start.fY, 0.f);
+    const float span = horizontal.Magnitude();
+    if (span < fRadius)
+        return std::nullopt;
+
+    auto* scene = fController->getScene();
+    plPXControllerFilterCallback filter;
+    const auto query = WalkingQueryFilter();
+
+    const hsPoint3 destination = start + horizontal;
+    plPXTeleportPathFilter linkFilter(canPanicLink);
+    const auto detectorQuery = WalkingQueryFilter(1 << plSimDefs::kGroupDetector);
+    enum class Fall { Clear, Blocked, Link };
+    const auto traceFall = [&](const hsPoint3& from, float depth, bool switched, bool enteredScene) {
+        if (depth <= .001f)
+            return Fall::Clear;
+        const auto& fallScene = switched ? *route->fDestinationScene : *scene;
+        const auto [capsule, pose] = IGetCapsule(switched ? route->fToDestination * from : from);
+        const physx::PxVec3 down(0.f, 0.f, -1.f);
+        physx::PxSweepBuffer region;
+        const bool links = fallScene.sweep(capsule, pose, down, depth, region,
+                                          physx::PxHitFlag::eDEFAULT, detectorQuery, &linkFilter);
+        // An overlap is only a prospective link when entering a different
+        // scene during the fall. Otherwise the avatar already occupies it.
+        if (links && region.block.distance <= 0.f && !enteredScene)
+            return Fall::Blocked;
+        const float solidDepth = links ? std::max(.001f, region.block.distance) : depth;
+        physx::PxSweepBuffer floor;
+        if (fallScene.sweep(capsule, pose, down, solidDepth, floor, physx::PxHitFlag::eDEFAULT, query, &filter))
+            return Fall::Blocked;
+        return links ? Fall::Link : Fall::Clear;
+    };
+
+    const float offset = route ? route->DistanceFromBoundary(destination) : -1.f;
+    const bool startsInDestination = offset >= 0.f;
+    float sourceDepth = dropDepth;
+    if (route && !startsInDestination && route->fDirection.fZ < -.001f)
+        sourceDepth = std::min(dropDepth, offset / route->fDirection.fZ);
+    auto fall = traceFall(destination, sourceDepth, startsInDestination, startsInDestination);
+    if (fall == Fall::Clear && sourceDepth < dropDepth)
+        fall = traceFall(destination - hsVector3(0.f, 0.f, sourceDepth), dropDepth - sourceDepth, true, true);
+    if (fall == Fall::Blocked || ((requireLinkRegion || !canPanicLink) && fall != Fall::Link))
+        return std::nullopt;
+
+    auto [capsule, pose] = IGetCapsule(start);
+    const float soleLift = std::min(fController->getStepOffset(), capsule.halfHeight);
+    capsule.halfHeight -= soleLift * .5f;
+    pose.p.z += soleLift * .5f;
+    const auto heading = horizontal / span;
+    const auto axis = plPXConvert::Vector(heading);
+    float sourceSpan = span;
+    if (startsInDestination) {
+        const float slope = route->fDirection * heading;
+        if (slope <= .001f)
+            return std::nullopt;
+        sourceSpan = std::max(0.f, span - offset / slope);
+    }
+    const auto blocked = [&](const physx::PxScene& pathScene, const physx::PxTransform& from,
+                             const physx::PxVec3& direction, float length) {
+        physx::PxSweepBuffer obstruction;
+        return length > .001f && pathScene.sweep(capsule, from, direction, length, obstruction,
+                                                physx::PxHitFlag::eDEFAULT, query, &filter);
+    };
+    if (blocked(*scene, pose, axis, sourceSpan))
+        return std::nullopt;
+    if (startsInDestination) {
+        pose.p = plPXConvert::Point(route->fToDestination * plPXConvert::Point(pose.p + axis * sourceSpan));
+        if (blocked(*route->fDestinationScene, pose, plPXConvert::Vector(route->fToDestination * heading), span - sourceSpan))
+            return std::nullopt;
+    }
+
+    return destination;
 }
 
 plPhysicalControllerCore::Collisions plPXPhysicalControllerCore::Move(const hsVector3& velocity,

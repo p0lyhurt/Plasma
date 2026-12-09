@@ -125,7 +125,7 @@ public:
     // Subworld
     virtual plKey GetSubworld() { return fWorldKey; }
     virtual void SetSubworld(const plKey& world) = 0;
-    virtual const plCoordinateInterface* GetSubworldCI();
+    virtual const plCoordinateInterface* GetSubworldCI() const;
 
     // For the avatar SDL only
     virtual void GetState(hsPoint3& pos, float& zRot) = 0;
@@ -212,6 +212,24 @@ public:
     const hsQuat& GetLocalRotation() const { return fLocalRotation; }
     void IncrementAngle(float deltaAngle);
     bool ApplyHeadingDelta(float deltaAngle);
+
+    static constexpr uint32_t kWalkCollisionGroups = (1 << plSimDefs::kGroupStatic) |
+        (1 << plSimDefs::kGroupDynamic) | (1 << plSimDefs::kGroupAvatarBlocker) |
+        (1 << plSimDefs::kGroupExcludeRegion);
+    static constexpr float kGravityMagnitude = 32.174f;
+
+    // Teleport queries use the controller's simulation space, including in subworlds.
+    virtual std::optional<plControllerHitRecord> TraceTeleportSegment(const hsPoint3& start,
+                                                                      const hsPoint3& end) const = 0;
+    virtual bool IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const = 0;
+    virtual std::optional<hsPoint3> FindTeleportDestination(const plControllerHitRecord& surface,
+                                                            const hsPoint3& aimOrigin,
+                                                            bool logFailure = false) const = 0;
+    virtual std::optional<hsPoint3> FindTeleportDrop(const hsPoint3& end, float dropDepth,
+                                                     bool canPanicLink,
+                                                     bool requireLinkRegion = false) const = 0;
+    bool TeleportTo(const hsPoint3& position, std::optional<float> heading = std::nullopt,
+                    const plKey* destinationWorld = nullptr);
 
     // One-shot world-space displacement for the next walking simulation step.
     void SetRoomScaleDisplacement(const hsVector3& displacement)

@@ -47,7 +47,11 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 
 #include "plFileSystem.h"
 
+#include "pnSceneObject/plSceneObject.h"
+#include "pnSceneObject/plSimulationInterface.h"
 #include "pnUUID/pnUUID.h"
+
+#include "plModifier/plLogicModifier.h"
 
 #include "pyGlueHelpers.h"
 #include "pyKey.h"
@@ -646,6 +650,42 @@ PYTHON_GLOBAL_METHOD_DEFINITION_NOARGS(PtOpenVRSettings, "Opens the dedicated Op
     PYTHON_RETURN_BOOL(cyMisc::fVRSettings.fPanelOpen);
 }
 
+static plLogicModifier* GetVRTeleportActivator(const plKey& key)
+{
+    auto* object = key ? key->ObjectIsLoaded() : nullptr;
+    if (auto* logic = plLogicModifier::ConvertNoRef(object))
+        return logic;
+    const auto* scene = plSceneObject::ConvertNoRef(object);
+    const plModifier* activator = nullptr;
+    if (scene) {
+        for (size_t i = 0; i < scene->GetNumModifiers(); ++i) {
+            const auto* mod = plLogicModifier::ConvertNoRef(scene->GetModifier(i));
+            if (!mod)
+                continue;
+            if (activator)
+                return nullptr;
+            activator = mod;
+        }
+    }
+    return activator ? plLogicModifier::ConvertNoRef(activator->GetKey()->ObjectIsLoaded()) : nullptr;
+}
+
+PYTHON_GLOBAL_METHOD_DEFINITION(PtRegisterVRTeleportLinkRegion, args,
+    "Params: activator\nMarks an existing scripted link volume for VR teleport previews.")
+{
+    PyObject* keyObj;
+    if (!PyArg_ParseTuple(args, "O", &keyObj))
+        PYTHON_RETURN_ERROR;
+    if (!pyKey::Check(keyObj)) {
+        PyErr_SetString(PyExc_TypeError, "PtRegisterVRTeleportLinkRegion expects an activator or scene object key");
+        PYTHON_RETURN_ERROR;
+    }
+    auto* logic = GetVRTeleportActivator(pyKey::ConvertFrom(keyObj)->getKey());
+    if (logic)
+        logic->SetVRTeleportLinkRegion();
+    PYTHON_RETURN_BOOL(logic != nullptr);
+}
+
 ///////////////////////////////////////////////////////////////////////////
 //
 // AddPlasmaMethods - the python method definitions
@@ -716,6 +756,7 @@ void cyMisc::AddPlasmaMethods3(PyObject* m)
         PYTHON_GLOBAL_METHOD_NOARGS(PtGetUserPath)
         PYTHON_GLOBAL_METHOD_NOARGS(PtIsVRActive)
         PYTHON_GLOBAL_METHOD_NOARGS(PtOpenVRSettings)
+        PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportLinkRegion)
         PYTHON_GLOBAL_METHOD_NOARGS(PtGetInitPath)
     PYTHON_END_GLOBAL_METHOD_TABLE(m, cyMisc3)
 }

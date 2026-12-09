@@ -504,6 +504,10 @@ def PtOpenVRSettings():
     """Opens the dedicated OpenXR settings panel if available."""
     ...
 
+def PtRegisterVRTeleportLinkRegion(activator):
+    """Mark an existing scripted link volume for VR teleport previews."""
+    ...
+
 def PtGetInitPath():
     """Returns the path to the client's init directory."""
     ...

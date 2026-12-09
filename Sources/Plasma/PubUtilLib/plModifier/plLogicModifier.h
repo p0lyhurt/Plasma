@@ -53,6 +53,7 @@ class plLogicModifier : public plLogicModBase
 {
 protected:
     std::vector<plConditionalObject*> fConditionList;
+    bool fVRTeleportLinkRegion = false;
 
     void PreTrigger(bool netRequest) override;
     void UpdateSharedState(bool triggered) const override;
@@ -74,6 +75,8 @@ public:
     void AddCondition(plConditionalObject* c);
     void Reset(bool bCounterReset) override;
 
+    bool IsVRTeleportLinkRegion() const { return fVRTeleportLinkRegion; }
+    void SetVRTeleportLinkRegion() { fVRTeleportLinkRegion = true; }
     void VolumeIgnoreExtraEnters(bool ignore = true); // hack for garrison
     void VolumeNoArbitration(bool noArbitration = true);
 

@@ -59,6 +59,7 @@ const hsG3DDeviceModeRecord kOffscreenMode(hsG3DDeviceRecord{}, hsG3DDeviceMode(
 
 constexpr size_t kTextureStages = 4;
 constexpr UINT kCursorSegments = 32;
+constexpr UINT kTeleportArcSegments = 32;
 constexpr size_t kProjectionTextureSlot = 2 * kTextureStages;
 constexpr size_t kTextureSlots = kProjectionTextureSlot + 1;
 constexpr size_t kUVChannels = 8;
@@ -452,6 +453,8 @@ struct plDX11Pipeline::Impl
     std::unordered_map<plShaderID::ID, ComPtr<ID3D11VertexShader>> fWaveVertexShaders;
     std::unordered_map<plShaderID::ID, ComPtr<ID3D11PixelShader>> fWavePixelShaders;
     ComPtr<ID3D11Buffer> fCursor;
+    ComPtr<ID3D11Buffer> fTeleportArc;
+    ComPtr<ID3D11Buffer> fTeleportWarning;
     ComPtr<ID3D11Buffer> fClothingQuad;
     ComPtr<ID3D11DepthStencilView> fDepth;
     ComPtr<ID3D11Texture2D> fMultisampleColor;
@@ -565,6 +568,27 @@ struct plDX11Pipeline::Impl
         cursorBuffer.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         D3D11_SUBRESOURCE_DATA cursorData{ cursor.data(), 0, 0 };
         if (!CheckResult(device->CreateBuffer(&cursorBuffer, &cursorData, &fCursor), "CreateBuffer(cursor)"))
+            return false;
+
+        D3D11_BUFFER_DESC arcBuffer{};
+        arcBuffer.ByteWidth = sizeof(SceneVertex) * kTeleportArcSegments * 6;
+        arcBuffer.Usage = D3D11_USAGE_DYNAMIC;
+        arcBuffer.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        arcBuffer.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (!CheckResult(device->CreateBuffer(&arcBuffer, nullptr, &fTeleportArc), "CreateBuffer(teleport arc)"))
+            return false;
+
+        constexpr auto warningVertex = [](float x, float y) {
+            return SceneVertex{ { x, y, 0.f }, 0xffffffffu, {} };
+        };
+        constexpr SceneVertex warning[] = {
+            warningVertex(0.f, 1.f), warningVertex(-1.f, -.7f), warningVertex(1.f, -.7f),
+            warningVertex(-.12f, .40f), warningVertex(-.09f, -.16f), warningVertex(.09f, -.16f),
+            warningVertex(-.12f, .40f), warningVertex(.09f, -.16f), warningVertex(.12f, .40f),
+            warningVertex(-.09f, -.28f), warningVertex(-.09f, -.46f), warningVertex(.09f, -.46f),
+            warningVertex(-.09f, -.28f), warningVertex(.09f, -.46f), warningVertex(.09f, -.28f),
+        };
+        if (!UploadGeometryBuffer(fTeleportWarning, D3D11_BIND_VERTEX_BUFFER, warning, sizeof(warning), false, false))
             return false;
 
         constexpr SceneVertex quad[] = {
@@ -2045,7 +2069,7 @@ struct plDX11Pipeline::Impl
 
     void DrawScreenOverlay(ID3D11Buffer* vertices, UINT vertexCount, const hsMatrix44& toClip,
                            const hsColorRGBA& color, ID3D11ShaderResourceView* texture = nullptr,
-                           bool vignette = false)
+                           bool vignette = false, bool depthTest = false, UINT firstVertex = 0)
     {
         DrawConstants constants{};
         std::memcpy(constants.fLocalToClip, toClip.fMap, sizeof(constants.fLocalToClip));
@@ -2066,14 +2090,14 @@ struct plDX11Pipeline::Impl
         }
         fContext->UpdateSubresource(fConstants.Get(), 0, nullptr, &constants, 0, 0);
         fContext->RSSetState(fRasterizers[0][0].Get());
-        fContext->OMSetDepthStencilState(fDepthStates[3].Get(), 0);
+        fContext->OMSetDepthStencilState(fDepthStates[depthTest ? 1 : 3].Get(), 0);
         fContext->OMSetBlendState(color.a < 1.f ? GetMaterialBlend(hsGMatState::kBlendAlpha) : nullptr,
                                   nullptr, 0xffffffff);
         fContext->PSSetShaderResources(0, 1, &texture);
         const UINT stride = sizeof(SceneVertex);
         const UINT offset = 0;
         fContext->IASetVertexBuffers(0, 1, &vertices, &stride, &offset);
-        fContext->Draw(vertexCount, 0);
+        fContext->Draw(vertexCount, firstVertex);
     }
 };
 
@@ -2296,6 +2320,68 @@ void plDX11Pipeline::DrawCursor(const hsMatrix44& cursorToClip, bool pressed, bo
     const float shade = dark ? .12f : 1.f;
     fImpl->DrawScreenOverlay(fImpl->fCursor.Get(), kCursorSegments * (pressed ? 9 : 6), cursorToClip,
                              hsColorRGBA{ shade, shade, shade, 1.f });
+}
+
+void plDX11Pipeline::DrawTeleportGuide(const std::vector<hsPoint3>& arc, const hsMatrix44& simToWorld,
+                                      const hsPoint3* landing, const hsVector3* normal, const hsPoint3* voidWarning)
+{
+    if (arc.size() < 2)
+        return;
+    const auto& view = GetViewTransform();
+    const auto eye = view.GetCameraToWorld().GetTranslate();
+    const auto worldToClip = view.GetWorldToNDC();
+    const hsColorRGBA warningColor{ 1.f, .69f, .12f, 1.f };
+    const hsColorRGBA color = landing ? hsColorRGBA{ .12f, .93f, 1.f, .95f }
+        : voidWarning ? warningColor : hsColorRGBA{ 1.f, .34f, .16f, .9f };
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(fImpl->fContext->Map(fImpl->fTeleportArc.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
+        return;
+    auto* vertices = static_cast<SceneVertex*>(map.pData);
+    UINT count = 0;
+    const size_t segments = std::min<size_t>(arc.size() - 1, kTeleportArcSegments);
+    for (size_t i = 0; i < segments; ++i) {
+        const auto start = simToWorld * arc[i];
+        const auto end = simToWorld * arc[i + 1];
+        auto width = hsVector3(&end, &start) % hsVector3(&eye, &start);
+        if (width.MagnitudeSquared() < 1.e-6f)
+            continue;
+        width.Normalize();
+        width *= .035f;
+        const hsPoint3 quad[]{ start - width, start + width, end + width,
+                               start - width, end + width, end - width };
+        for (const auto& point : quad)
+            vertices[count++] = SceneVertex{ { point.fX, point.fY, point.fZ }, 0xffffffffu, {} };
+    }
+    fImpl->fContext->Unmap(fImpl->fTeleportArc.Get(), 0);
+    if (count)
+        fImpl->DrawScreenOverlay(fImpl->fTeleportArc.Get(), count, worldToClip, color, nullptr, false, true);
+
+    if (landing && normal) {
+        auto right = hsVector3(0.f, 1.f, 0.f) % *normal;
+        right.Normalize();
+        constexpr float kRadius = .8f;
+        const auto position = *landing + *normal * .045f;
+        const auto up = (*normal % right) * kRadius;
+        right *= kRadius;
+        hsMatrix44 ring;
+        ring.Reset();
+        for (size_t row = 0; row < 3; ++row) {
+            ring.fMap[row][0] = right[row];
+            ring.fMap[row][1] = up[row];
+        }
+        ring.SetTranslate(&position);
+        fImpl->DrawScreenOverlay(fImpl->fCursor.Get(), kCursorSegments * 6,
+                                 worldToClip * simToWorld * ring, color, nullptr, false, true);
+    }
+    if (voidWarning) {
+        auto billboard = view.GetCameraToWorld();
+        const auto warningPosition = simToWorld * *voidWarning;
+        billboard.SetTranslate(&warningPosition);
+        const auto toClip = worldToClip * billboard;
+        fImpl->DrawScreenOverlay(fImpl->fTeleportWarning.Get(), 3, toClip, warningColor, nullptr, false, true);
+        fImpl->DrawScreenOverlay(fImpl->fTeleportWarning.Get(), 12, toClip, hsColorRGBA{ .1f, .05f, 0.f, 1.f },
+                                 nullptr, false, true, 3);
+    }
 }
 
 void plDX11Pipeline::DrawScreenFade(float opacity)

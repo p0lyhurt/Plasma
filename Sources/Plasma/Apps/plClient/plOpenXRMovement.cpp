@@ -82,6 +82,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include <iterator>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -198,6 +199,20 @@ struct plOpenXRMovement::Impl
     hsVector3 fRoomScaleViewOffset{ 0.f, 0.f, 0.f };
     bool fSubmittedRoomScaleStep{ false };
     bool fLoggedRoomScale{ false };
+    std::optional<XrVector2f> fTeleportStick;
+    std::optional<hsMatrix44> fTeleportAim;
+    enum class TeleportInput { Inactive, Ready, Aiming };
+    TeleportInput fTeleportInput{ TeleportInput::Inactive };
+    struct TeleportGuide
+    {
+        std::vector<hsPoint3> fArc;
+        std::optional<plControllerHitRecord> fSurface;
+        std::optional<hsPoint3> fDestination;
+        std::optional<hsPoint3> fDropDestination;
+        hsVector3 fAimDirection;
+        plKey fSubworld;
+    };
+    std::optional<TeleportGuide> fTeleportGuide;
     std::optional<float> fLastHeadingSample;
     std::optional<XrTime> fRecenterTime;
     std::optional<hsMatrix44> fMenuAnchor;
@@ -1197,6 +1212,7 @@ struct plOpenXRMovement::Impl
         XrVector2f left{ 0.f, 0.f };
         XrVector2f right{ 0.f, 0.f };
         bool jump = false;
+        bool moveStickActive = false;
         bool turnStickActive = false;
         XrActiveActionSet activeSet{ fActionSet, XR_NULL_PATH };
         XrActionsSyncInfo syncInfo{ XR_TYPE_ACTIONS_SYNC_INFO };
@@ -1211,8 +1227,10 @@ struct plOpenXRMovement::Impl
             getInfo.action = fLeftStickAction;
             getInfo.subactionPath = fHandPaths[0];
             result = xrGetActionStateVector2f(fSession, &getInfo, &vectorState);
-            if (XR_SUCCEEDED(result) && vectorState.isActive)
+            if (XR_SUCCEEDED(result) && vectorState.isActive) {
                 left = vectorState.currentState;
+                moveStickActive = true;
+            }
 
             getInfo.action = fRightStickAction;
             getInfo.subactionPath = fHandPaths[1];
@@ -1233,25 +1251,33 @@ struct plOpenXRMovement::Impl
             right = {};
             jump = false;
         }
-        SetControl(B_CONTROL_MOVE_FORWARD, left.y > kMovementDeadzone, fForward);
-        SetControl(B_CONTROL_MOVE_BACKWARD, left.y < -kMovementDeadzone, fBackward);
-        SetControl(B_CONTROL_STRAFE_LEFT, left.x < -kMovementDeadzone, fStrafeLeft);
-        SetControl(B_CONTROL_STRAFE_RIGHT, left.x > kMovementDeadzone, fStrafeRight);
         auto* camera = plVirtualCam1::Instance();
         auto* brain = fLocalAvatar->GetCurrentBrain();
         auto* controller = fLocalAvatar->GetController();
+        const auto& settings = cyMisc::fVRSettings;
+        // Keep ordinary controls for climbing and scripted avatar activities.
+        const bool teleportMode = fStereo && fWantsFirstPerson && settings.fTeleportMovement &&
+            (plAvBrainHuman::ConvertNoRef(brain));
+        fTeleportStick.reset();
+        if (teleportMode && moveStickActive && !settings.fPanelOpen)
+            fTeleportStick = left;
+        SetControl(B_CONTROL_MOVE_FORWARD, !teleportMode && left.y > kMovementDeadzone, fForward);
+        SetControl(B_CONTROL_MOVE_BACKWARD, !teleportMode && left.y < -kMovementDeadzone, fBackward);
+        SetControl(B_CONTROL_STRAFE_LEFT, !teleportMode && left.x < -kMovementDeadzone, fStrafeLeft);
+        SetControl(B_CONTROL_STRAFE_RIGHT, !teleportMode && left.x > kMovementDeadzone, fStrafeRight);
         // The mini-KI and Jalak panels can stay open during normal movement.
         const bool movementBlocked = HasBlockingMenu();
+        const bool linking = IsLinkTransition();
+        const float stick = std::abs(right.x);
         const bool freeTurn = fStereo && camera && controller && !camera->HasScriptedCameraOverride() &&
             (plAvBrainHuman::ConvertNoRef(brain) || IsSwimming()) &&
-            !brain->IsRunningTask() && !movementBlocked && !IsLinkTransition() &&
+            !brain->IsRunningTask() && !movementBlocked && !linking &&
             !fLocalAvatar->IsInputSuspended() && !fLocalAvatar->IsAttachedToObject();
-        const auto& settings = cyMisc::fVRSettings;
-        const bool legacyTurn = !fStereo || (!freeTurn && !settings.fSnapTurning && !movementBlocked);
+        const bool legacyTurn = !fStereo ||
+            (!freeTurn && !settings.fSnapTurning && !movementBlocked);
         SetControl(B_CONTROL_ROTATE_LEFT, legacyTurn && right.x < -kMovementDeadzone, fTurnLeft);
         SetControl(B_CONTROL_ROTATE_RIGHT, legacyTurn && right.x > kMovementDeadzone, fTurnRight);
         float turnMotion = 0.f;
-        const float stick = std::abs(right.x);
         if (!turnStickActive || !freeTurn)
             fSnapTurnArmed = false;
         else if (stick < kMovementDeadzone)
@@ -1412,6 +1438,9 @@ struct plOpenXRMovement::Impl
         for (size_t hand = 0; hand < fGripSpaces.size(); ++hand)
             fGripTransforms[hand] = SampleActionPose(fGripAction, fHandPaths[hand], fGripSpaces[hand], time);
         fAimTransform = SampleActionPose(fAimAction, fHandPaths[fPointerHand], fAimSpaces[fPointerHand], time);
+        if (fTeleportStick)
+            fTeleportAim = fPointerHand == 0 ? fAimTransform
+                : SampleActionPose(fAimAction, fHandPaths[0], fAimSpaces[0], time);
     }
 
     void ResetTrackingCenter()
@@ -1432,18 +1461,190 @@ struct plOpenXRMovement::Impl
             ? fLocalAvatar->GetController() : nullptr;
     }
 
+    void CancelTeleport()
+    {
+        fTeleportInput = TeleportInput::Inactive;
+        fTeleportGuide.reset();
+    }
+
+    TeleportGuide TraceTeleportGuide(plPhysicalControllerCore& controller, const hsPoint3& origin,
+                                     const hsVector3& forward) const
+    {
+        constexpr int kSegments = 30;
+        constexpr float kFlightTime = 1.25f;
+        constexpr float kHalfGravity = 16.f;
+        // At terminal speed the avatar falls beyond the timed panic link
+        // threshold before reaching the end of this probe.
+        constexpr float kDropDepth = 400.f;
+        const float panicDepth = plPhysicalControllerCore::kGravityMagnitude *
+            (plAvBrainHuman::kAirTimePanicThreshold - .5f);
+        const bool canPanicLink = fLocalAvatar->CanPanicLink();
+        hsPoint3 feet;
+        controller.GetPositionSim(feet);
+        TeleportGuide guide;
+        guide.fAimDirection = forward;
+        guide.fSubworld = controller.GetSubworld();
+        guide.fArc.reserve(kSegments + 2);
+        guide.fArc.push_back(origin);
+        const hsVector3 velocity(forward.fX * 36.f, forward.fY * 36.f, forward.fZ * 30.f + 7.f);
+        for (int segment = 1; segment <= kSegments; ++segment) {
+            const float t = kFlightTime * segment / kSegments;
+            auto next = origin + velocity * t;
+            next.fZ -= kHalfGravity * t * t;
+            guide.fArc.push_back(next);
+        }
+        auto probeEnd = guide.fArc.back();
+        probeEnd.fZ -= kDropDepth;
+        guide.fArc.push_back(probeEnd);
+        const auto trajectory = guide.fArc;
+        guide.fArc.resize(1);
+        // Missing geometry in an isolated simulation is not evidence of a
+        // drop. Authored link regions can still opt in to falling teleports.
+        const bool canDropIntoVoid = canPanicLink && !guide.fSubworld;
+        const auto findLinkDrop = [&] {
+            // The center ray can hit the far side of the shaft during its
+            // descent. Check the portion of the arc inside the opening.
+            for (size_t i = guide.fArc.size(); i > 1 && guide.fArc[i - 1].fZ < feet.fZ; --i) {
+                if (auto drop = controller.FindTeleportDrop(guide.fArc[i - 1], kDropDepth, canPanicLink, true)) {
+                    guide.fDropDestination = drop;
+                    guide.fArc.resize(i);
+                    return;
+                }
+            }
+        };
+        for (int segment = 1; segment <= kSegments + 1; ++segment) {
+            const bool vertical = segment > kSegments;
+            const auto& next = trajectory[segment];
+            const auto& from = guide.fArc.back();
+            auto hit = controller.TraceTeleportSegment(from, next);
+            if (hit) {
+                guide.fArc.push_back(hit->Point);
+                guide.fDestination = controller.FindTeleportDestination(*hit, origin);
+                const bool aimedAtFloor = hit->Point.fZ >= feet.fZ - panicDepth &&
+                    controller.IsTeleportSurfaceWalkable(*hit);
+                guide.fSurface = std::move(hit);
+                // An unreachable floor should stay red. Backtracking along
+                // its arc can find a link volume over a different spot.
+                if (!guide.fDestination && !aimedAtFloor) {
+                    findLinkDrop();
+                    if (!guide.fDropDestination && canDropIntoVoid && guide.fArc.back().fZ < feet.fZ - panicDepth)
+                        guide.fDropDestination = controller.FindTeleportDrop(guide.fArc.back(), panicDepth, canPanicLink);
+                }
+                break;
+            }
+            if (vertical) {
+                findLinkDrop();
+                if (!guide.fDropDestination && canDropIntoVoid)
+                    guide.fDropDestination = controller.FindTeleportDrop(next, panicDepth, canPanicLink);
+                break;
+            }
+            guide.fArc.push_back(next);
+        }
+        return guide;
+    }
+
+    bool UpdateTeleport(plPhysicalControllerCore* controller, bool canWalk)
+    {
+        if (!canWalk || !fTeleportStick || fJump) {
+            CancelTeleport();
+            return false;
+        }
+        const auto stick = *fTeleportStick;
+        const float deflection = std::hypot(stick.x, stick.y);
+        if (fTeleportInput == TeleportInput::Inactive) {
+            if (deflection <= kMovementDeadzone)
+                fTeleportInput = TeleportInput::Ready;
+            return false;
+        }
+        if (fTeleportInput == TeleportInput::Ready) {
+            if (!fTeleportAim || stick.y < .60f)
+                return false;
+            fTeleportInput = TeleportInput::Aiming;
+        }
+
+        if (deflection > .45f)
+            return false;
+
+        fTeleportInput = TeleportInput::Ready;
+        auto preview = std::exchange(fTeleportGuide, std::nullopt);
+        if (!preview || preview->fSubworld != controller->GetSubworld())
+            return false;
+        if (IsTeleportOriginObstructed(*controller, preview->fArc.front()))
+            return false;
+        if (!preview->fDestination && !preview->fDropDestination) {
+            if (preview->fSurface)
+                controller->FindTeleportDestination(*preview->fSurface, preview->fArc.front(), true);
+            return false;
+        }
+        // Confirm that the exact shot shown before release is still safe.
+        const auto confirmed = TraceTeleportGuide(*controller, preview->fArc.front(), preview->fAimDirection);
+        if (preview->fDropDestination) {
+            if (!confirmed.fDropDestination ||
+                hsVector3(&*confirmed.fDropDestination, &*preview->fDropDestination).MagnitudeSquared() >= .01f ||
+                !controller->TeleportTo(*confirmed.fDropDestination))
+                return false;
+            hsStatusMessage("OpenXR movement: teleported over the edge at the avatar's current height.");
+            return true;
+        }
+        if (!preview->fDestination)
+            return false;
+        const bool teleported = confirmed.fDestination &&
+            hsVector3(&*confirmed.fDestination, &*preview->fDestination).MagnitudeSquared() < .01f &&
+            controller->TeleportTo(*confirmed.fDestination);
+        if (teleported)
+            hsStatusMessage("OpenXR movement: teleported to a validated landing.");
+        return teleported;
+    }
+
+    static bool IsTeleportOriginObstructed(plPhysicalControllerCore& controller, const hsPoint3& origin)
+    {
+        hsPoint3 chest;
+        controller.GetPositionSim(chest);
+        chest.fZ += 4.f;
+        return controller.TraceTeleportSegment(chest, origin).has_value();
+    }
+
+    void UpdateTeleportGuide()
+    {
+        if (fTeleportInput != TeleportInput::Aiming)
+            return;
+        // First-person tracking is set before simulation and its camera
+        // origin is rebuilt by the camera update after simulation.
+        auto* controller = GetLocalController();
+        const auto* tracking = GetTrackingOrigin();
+        if (!controller || !tracking || !fTeleportAim || HasBlockingMenu() || IsLinkTransition()) {
+            CancelTeleport();
+            return;
+        }
+        const auto worldAim = *tracking * *fTeleportAim;
+        const auto* subworld = controller->GetSubworldCI();
+        const auto aim = subworld ? subworld->GetWorldToLocal() * worldAim : worldAim;
+        const auto origin = aim.GetTranslate();
+        if (IsTeleportOriginObstructed(*controller, origin)) {
+            fTeleportGuide.reset();
+            return;
+        }
+        const auto forward = aim * hsVector3(0.f, 0.f, 1.f);
+        fTeleportGuide.emplace(TraceTeleportGuide(*controller, origin, forward));
+    }
+
     void PrepareSimulation()
     {
         auto* controller = GetLocalController();
         auto* camera = plVirtualCam1::Instance();
         const auto* brain = controller ? plAvBrainHuman::ConvertNoRef(fLocalAvatar->GetCurrentBrain()) : nullptr;
-        const bool canWalk = fStereo && fRoomScaleHead && fTrackingCenter && brain && brain->CanWalkRoomScale() &&
+        const bool avatarView = camera &&
+            (ShouldKeepAvatarView(*camera) ||
+             (camera->Is1stPersonCamera() && !camera->HasScriptedCamera() && !fAnimatedTrackingOrigin));
+        const bool canUseVRLocomotion = fStereo && fRoomScaleHead && fTrackingCenter && brain &&
             controller->IsEnabled() && !controller->IsSeeking() && !fLocalAvatar->IsInputSuspended() &&
-            !fLocalAvatar->IsAttachedToObject() && camera && camera->Is1stPersonCamera() &&
-            !camera->HasScriptedCamera() && !fAnimatedTrackingOrigin && !HasBlockingMenu() && !IsLinkTransition();
-
+            !fLocalAvatar->IsAttachedToObject() && avatarView && !HasBlockingMenu() && !IsLinkTransition();
+        // Platform riding can cover an entire arena. A collision-checked
+        // teleport can start there even when room-scale walking is suspended.
+        const bool teleported = UpdateTeleport(controller, canUseVRLocomotion &&
+            brain->CanTeleport());
         hsVector3 worldDisplacement(0.f, 0.f, 0.f);
-        if (canWalk) {
+        if (canUseVRLocomotion && !teleported && brain->CanWalkRoomScale()) {
             if (fLastRoomScaleHead) {
                 hsVector3 step = *fRoomScaleHead - *fLastRoomScaleHead;
                 step.fY = 0.f;
@@ -1994,6 +2195,7 @@ struct plOpenXRMovement::Impl
     {
         if (fPendingFrame)
             UpdateAnimatedView(fPendingFrame->predictedDisplayTime);
+        UpdateTeleportGuide();
         fAimBeam.reset();
         plSceneInputInterface* scene = plSceneInputInterface::GetInstance();
         if (!scene)
@@ -2881,6 +3083,20 @@ struct plOpenXRMovement::Impl
         }
         const uint32_t sceneDraws = fStereo->GetDrawCount();
         if (!capturedPages) {
+            if (fTeleportGuide && !HasBlockingMenu() && !IsLinkTransition()) {
+                auto* controller = GetLocalController();
+                if (controller && controller->GetSubworld() == fTeleportGuide->fSubworld) {
+                    const auto* subworld = controller->GetSubworldCI();
+                    const auto& simToWorld = subworld ? subworld->GetLocalToWorld() : hsMatrix44::IdentityMatrix();
+                    const auto& guide = *fTeleportGuide;
+                    const auto* surface = guide.fDestination && guide.fSurface ? &*guide.fSurface : nullptr;
+                    auto warning = guide.fDropDestination;
+                    if (warning)
+                        warning->fZ = guide.fArc.front().fZ;
+                    fStereo->DrawTeleportGuide(guide.fArc, simToWorld, surface ? &surface->Point : nullptr,
+                                               surface ? &surface->Normal : nullptr, warning ? &*warning : nullptr);
+                }
+            }
             fStereo->DrawMotionVignette(fMotionVignette * .82f);
             DrawControllers(fStereo.get());
             if (fPanelAimBeam && headToWorld && !IsLinkTransition() && GetStandalonePanel())
@@ -3044,6 +3260,7 @@ struct plOpenXRMovement::Impl
         fHeadTransform.reset();
         fGripTransforms = {};
         fAimTransform.reset();
+        fTeleportAim.reset();
         fFixedAimTransform.reset();
         fSelectPressed = false;
         if (!fInitialized)
@@ -3073,6 +3290,7 @@ struct plOpenXRMovement::Impl
             (fRecenterTime && frameState.predictedDisplayTime >= *fRecenterTime)) {
             fStereoReference.reset();
             ResetTrackingCenter();
+            CancelTeleport();
             fMenuAnchor.reset();
             fNexusTrackingToWorld.reset();
             ResetHandPoses();
@@ -3158,6 +3376,9 @@ struct plOpenXRMovement::Impl
         SetControl(B_CONTROL_ROTATE_LEFT, false, fTurnLeft);
         SetControl(B_CONTROL_ROTATE_RIGHT, false, fTurnRight);
         fSnapTurnArmed = false;
+        fTeleportStick.reset();
+        fTeleportAim.reset();
+        CancelTeleport();
         fLastComfortFrame.reset();
         fMotionVignette = 0.f;
         SetControl(B_CONTROL_JUMP, false, fJump);

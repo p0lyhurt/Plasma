@@ -654,8 +654,13 @@ void plAvBrainHuman::IdleOnly(bool instantOff)
 
 bool plAvBrainHuman::CanWalkRoomScale() const
 {
+    return CanTeleport() && !fWalkingStrategy->IsRiding();
+}
+
+bool plAvBrainHuman::CanTeleport() const
+{
     return fWalkingStrategy && fWalkingStrategy->IsOnGround() &&
-        !fWalkingStrategy->IsControlledFlight() && !fWalkingStrategy->IsRiding() && !IsRunningTask();
+        !fWalkingStrategy->IsControlledFlight() && !IsRunningTask();
 }
 
 bool plAvBrainHuman::IsMovementZeroBlend()

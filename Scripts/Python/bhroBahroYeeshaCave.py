@@ -224,6 +224,11 @@ class bhroBahroYeeshaCave(ptModifier):
 
 
     def OnServerInitComplete(self):
+        registerLink = globals().get("PtRegisterVRTeleportLinkRegion")
+        if registerLink:
+            for activator in rgnLinkOut.value:
+                registerLink(activator)
+
         self.ageFrom = PtGetPrevAgeName()
         if self.ageFrom == "":
             self.ageFrom = "Garrison"
