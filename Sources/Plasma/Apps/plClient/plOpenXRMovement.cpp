@@ -94,6 +94,7 @@ constexpr const char* kD3D11Extension = XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
 constexpr const char* kFrameControllerExtension = "XR_VALVE_frame_controller_interaction";
 constexpr const char* kFrameControllerProfile = "/interaction_profiles/valve/frame_controller_valve";
 constexpr float kMovementDeadzone = 0.25f;
+constexpr float kTurnPressThreshold = .65f;
 constexpr float kPlasmaUnitsPerMeter = 1.f / 0.3048f;
 constexpr float kRadiansPerDegree = 0.01745329252f;
 constexpr XrDuration kHandBlendDuration = 200'000'000; // 200 ms in OpenXR time
@@ -202,6 +203,10 @@ struct plOpenXRMovement::Impl
     bool fLoggedRoomScale{ false };
     std::optional<XrVector2f> fTeleportStick;
     std::optional<hsMatrix44> fTeleportAim;
+    bool fExitMoveStickArmed{ false };
+    bool fExitTurnStickArmed{ false };
+    bool fExitViewControl{ false };
+    bool fTurnAfterViewExit{ false };
     enum class TeleportInput { Inactive, Ready, Aiming };
     TeleportInput fTeleportInput{ TeleportInput::Inactive };
     struct TeleportGuide
@@ -1274,21 +1279,49 @@ struct plOpenXRMovement::Impl
         // The mini-KI and Jalak panels can stay open during normal movement.
         const bool movementBlocked = HasBlockingMenu();
         const bool linking = IsLinkTransition();
+        const bool canUseViewExit = fStereo && !movementBlocked && !linking;
+        const bool scriptedView = canUseViewExit && camera && camera->HasScriptedCamera() &&
+            fLocalAvatar->IsInputSuspended() && !fLocalAvatar->IsAttachedToObject();
+        const auto stickPressed = [](bool active, float deflection, float threshold, bool& armed) {
+            if (!active || deflection <= kMovementDeadzone) {
+                armed = active;
+                return false;
+            }
+            return deflection > threshold && std::exchange(armed, false);
+        };
         const float stick = std::abs(right.x);
+        const bool movePressed = stickPressed(canUseViewExit && teleportMode && moveStickActive,
+                                              std::hypot(left.x, left.y), .60f, fExitMoveStickArmed);
+        const bool turnPressed = stickPressed(canUseViewExit && turnStickActive, stick,
+                                              kTurnPressThreshold, fExitTurnStickArmed);
+        // The bookshelf listens for the normal Exit Mode control while its
+        // script has suspended avatar movement.
+        const bool exitScriptedView = scriptedView && (movePressed || turnPressed);
+        SetControl(B_CONTROL_EXIT_MODE, exitScriptedView, fExitViewControl);
+        if (exitScriptedView && fExitViewControl) {
+            CancelTeleport();
+            fTurnAfterViewExit = turnPressed;
+        }
+        if (!canUseViewExit || !turnStickActive || stick <= kMovementDeadzone)
+            fTurnAfterViewExit = false;
         const bool freeTurn = fStereo && camera && controller && !camera->HasScriptedCameraOverride() &&
             (plAvBrainHuman::ConvertNoRef(brain) || IsSwimming()) &&
             !brain->IsRunningTask() && !movementBlocked && !linking &&
             !fLocalAvatar->IsInputSuspended() && !fLocalAvatar->IsAttachedToObject();
         const bool legacyTurn = !fStereo ||
-            (!freeTurn && !settings.fSnapTurning && !movementBlocked);
+            (!freeTurn && !settings.fSnapTurning && !movementBlocked && !fTurnAfterViewExit);
         SetControl(B_CONTROL_ROTATE_LEFT, legacyTurn && right.x < -kMovementDeadzone, fTurnLeft);
         SetControl(B_CONTROL_ROTATE_RIGHT, legacyTurn && right.x > kMovementDeadzone, fTurnRight);
         float turnMotion = 0.f;
+        // Carry a held turn through the bookshelf's asynchronous exit so a
+        // snap turn does not require a second push.
+        if (freeTurn && std::exchange(fTurnAfterViewExit, false))
+            fSnapTurnArmed = true;
         if (!turnStickActive || !freeTurn)
             fSnapTurnArmed = false;
         else if (stick < kMovementDeadzone)
             fSnapTurnArmed = true;
-        else if (settings.fSnapTurning && fSnapTurnArmed && stick > .65f) {
+        else if (settings.fSnapTurning && fSnapTurnArmed && stick > kTurnPressThreshold) {
             const float turn = std::copysign(settings.fSnapDegrees * kRadiansPerDegree, -right.x);
             if (controller->ApplyHeadingDelta(turn)) {
                 fSnapTurnArmed = false;
@@ -3543,6 +3576,10 @@ struct plOpenXRMovement::Impl
         SetControl(B_CONTROL_STRAFE_RIGHT, false, fStrafeRight);
         SetControl(B_CONTROL_ROTATE_LEFT, false, fTurnLeft);
         SetControl(B_CONTROL_ROTATE_RIGHT, false, fTurnRight);
+        SetControl(B_CONTROL_EXIT_MODE, false, fExitViewControl);
+        fExitMoveStickArmed = false;
+        fExitTurnStickArmed = false;
+        fTurnAfterViewExit = false;
         fSnapTurnArmed = false;
         fTeleportStick.reset();
         fTeleportAim.reset();
