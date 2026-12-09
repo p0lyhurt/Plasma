@@ -91,6 +91,8 @@ public:
     void SetType(int v);
 
     void SetEnabled(bool enabled) { fEnabled = enabled; }
+    bool IsEnabled() const { return fEnabled; }
+    const hsVector3& GetLadderView() const { return fLadderView; }
 
 protected:
     bool IEval(double secs, float del, uint32_t dirty) override { return true; }

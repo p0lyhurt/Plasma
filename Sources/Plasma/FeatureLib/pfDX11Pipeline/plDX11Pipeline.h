@@ -54,7 +54,8 @@ public:
     void DrawOverlay(const plRenderRequest& request, const hsMatrix44* displayProjection);
     void DrawCursor(const hsMatrix44& cursorToClip, bool pressed, bool dark = false);
     void DrawTeleportGuide(const std::vector<hsPoint3>& arc, const hsMatrix44& simToWorld,
-                           const hsPoint3* landing, const hsVector3* normal, const hsPoint3* voidWarning);
+                           const hsPoint3* landing, const hsVector3* normal, const hsPoint3* voidWarning,
+                           const hsPoint3* ladder);
     void DrawScreenFade(float opacity);
     void DrawMotionVignette(float opacity);
     bool DrawAvatarHand(plDrawableSpans* drawable, const plDISpanIndex& indices, const hsMatrix44& handDelta);

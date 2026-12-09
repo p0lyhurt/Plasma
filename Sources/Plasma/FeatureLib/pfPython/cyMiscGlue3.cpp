@@ -670,6 +670,48 @@ static plLogicModifier* GetVRTeleportActivator(const plKey& key)
     return activator ? plLogicModifier::ConvertNoRef(activator->GetKey()->ObjectIsLoaded()) : nullptr;
 }
 
+PYTHON_GLOBAL_METHOD_DEFINITION(PtRegisterVRTeleportLadder, args,
+    "Params: bottom, top, available=True, guards=None\nPairs ladder activators for VR teleport. Optional guard keys identify the climb's collision proxies.")
+{
+    PyObject* bottomObj;
+    PyObject* topObj;
+    PyObject* guardsObj = Py_None;
+    int available = true;
+    if (!PyArg_ParseTuple(args, "OO|pO", &bottomObj, &topObj, &available, &guardsObj))
+        PYTHON_RETURN_ERROR;
+    if (!pyKey::Check(bottomObj) || !pyKey::Check(topObj) || (guardsObj != Py_None && !PyTuple_Check(guardsObj))) {
+        PyErr_SetString(PyExc_TypeError, "PtRegisterVRTeleportLadder expects two activator keys and an optional tuple of guard keys");
+        PYTHON_RETURN_ERROR;
+    }
+    auto* bottom = GetVRTeleportActivator(pyKey::ConvertFrom(bottomObj)->getKey());
+    auto* top = GetVRTeleportActivator(pyKey::ConvertFrom(topObj)->getKey());
+    if (!bottom || !top || bottom == top)
+        PYTHON_RETURN_BOOL(false);
+    const auto& bottomKey = bottom->GetKey();
+    const auto& topKey = top->GetKey();
+    std::vector<plKey> guards;
+    if (available && guardsObj != Py_None) {
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(guardsObj); ++i) {
+            auto* guardObj = PyTuple_GET_ITEM(guardsObj, i);
+            if (!pyKey::Check(guardObj)) {
+                PyErr_SetString(PyExc_TypeError, "Each ladder guard must be a scene object key");
+                PYTHON_RETURN_ERROR;
+            }
+            auto key = pyKey::ConvertFrom(guardObj)->getKey();
+            const auto* object = key ? plSceneObject::ConvertNoRef(key->ObjectIsLoaded()) : nullptr;
+            const auto* sim = object ? object->GetSimulationInterface() : nullptr;
+            if (!sim || !sim->GetPhysical())
+                PYTHON_RETURN_BOOL(false);
+            guards.push_back(std::move(key));
+        }
+    }
+    if (available || bottom->GetVRTeleportLadderPartner() == topKey)
+        bottom->SetVRTeleportLadderPartner(available ? topKey : plKey{}, guards);
+    if (available || top->GetVRTeleportLadderPartner() == bottomKey)
+        top->SetVRTeleportLadderPartner(available ? bottomKey : plKey{}, std::move(guards));
+    PYTHON_RETURN_BOOL(true);
+}
+
 PYTHON_GLOBAL_METHOD_DEFINITION(PtRegisterVRTeleportLinkRegion, args,
     "Params: activator\nMarks an existing scripted link volume for VR teleport previews.")
 {
@@ -756,6 +798,7 @@ void cyMisc::AddPlasmaMethods3(PyObject* m)
         PYTHON_GLOBAL_METHOD_NOARGS(PtGetUserPath)
         PYTHON_GLOBAL_METHOD_NOARGS(PtIsVRActive)
         PYTHON_GLOBAL_METHOD_NOARGS(PtOpenVRSettings)
+        PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportLadder)
         PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportLinkRegion)
         PYTHON_GLOBAL_METHOD_NOARGS(PtGetInitPath)
     PYTHON_END_GLOBAL_METHOD_TABLE(m, cyMisc3)

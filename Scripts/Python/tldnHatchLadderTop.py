@@ -80,6 +80,15 @@ class tldnHatchLadderTop(ptModifier):
         global AgeStartedIn
         AgeStartedIn = PtGetAgeName()
 
+    def _updateVRTeleportLadder(self):
+        registerLadder = globals().get("PtRegisterVRTeleportLadder")
+        if registerLadder and len(ActStart.value) == 1:
+            bottom = PtFindSceneobject("ladder_bottom_10b", AgeStartedIn)
+            guards = tuple(PtFindSceneobject(name, AgeStartedIn).getKey()
+                           for name in ("xrgnHatchHoleBlocker", "HutHatchCollision"))
+            registerLadder(bottom.getKey(), ActStart.value[0], bool(cabinDrained and hatchOpen and not hatchLocked),
+                           guards)
+
     def OnServerInitComplete(self):
         global hatchLocked
         global hatchOpen
@@ -113,6 +122,7 @@ class tldnHatchLadderTop(ptModifier):
                 ActStart.enable()
             else:
                 ActStart.disable()
+            self._updateVRTeleportLadder()
         
     def OnSDLNotify(self,VARname,SDLname,playerID,tag):
         global hatchLocked
@@ -133,6 +143,7 @@ class tldnHatchLadderTop(ptModifier):
                     ActStart.enable()
                 else:
                     ActStart.disable()
+            self._updateVRTeleportLadder()
         
     def OnNotify(self,state,id,events):
         global ClimbingAvatar

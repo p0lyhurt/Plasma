@@ -455,6 +455,7 @@ struct plDX11Pipeline::Impl
     ComPtr<ID3D11Buffer> fCursor;
     ComPtr<ID3D11Buffer> fTeleportArc;
     ComPtr<ID3D11Buffer> fTeleportWarning;
+    ComPtr<ID3D11Buffer> fTeleportLadder;
     ComPtr<ID3D11Buffer> fClothingQuad;
     ComPtr<ID3D11DepthStencilView> fDepth;
     ComPtr<ID3D11Texture2D> fMultisampleColor;
@@ -589,6 +590,24 @@ struct plDX11Pipeline::Impl
             warningVertex(-.09f, -.28f), warningVertex(.09f, -.46f), warningVertex(.09f, -.28f),
         };
         if (!UploadGeometryBuffer(fTeleportWarning, D3D11_BIND_VERTEX_BUFFER, warning, sizeof(warning), false, false))
+            return false;
+
+        std::array<SceneVertex, 30> ladder;
+        const auto addBar = [&](size_t offset, float left, float bottom, float right, float top) {
+            const SceneVertex bar[] = {
+                warningVertex(left, bottom), warningVertex(right, bottom), warningVertex(right, top),
+                warningVertex(left, bottom), warningVertex(right, top), warningVertex(left, top),
+            };
+            std::copy(std::begin(bar), std::end(bar), ladder.begin() + offset);
+        };
+        addBar(0, -.27f, -.43f, -.18f, .43f);
+        addBar(6, .18f, -.43f, .27f, .43f);
+        for (size_t rung = 0; rung < 3; ++rung) {
+            const float height = -.28f + rung * .28f;
+            addBar(12 + rung * 6, -.18f, height - .045f, .18f, height + .045f);
+        }
+        if (!UploadGeometryBuffer(fTeleportLadder, D3D11_BIND_VERTEX_BUFFER,
+                                  ladder.data(), sizeof(ladder), false, false))
             return false;
 
         constexpr SceneVertex quad[] = {
@@ -2323,7 +2342,8 @@ void plDX11Pipeline::DrawCursor(const hsMatrix44& cursorToClip, bool pressed, bo
 }
 
 void plDX11Pipeline::DrawTeleportGuide(const std::vector<hsPoint3>& arc, const hsMatrix44& simToWorld,
-                                      const hsPoint3* landing, const hsVector3* normal, const hsPoint3* voidWarning)
+                                      const hsPoint3* landing, const hsVector3* normal, const hsPoint3* voidWarning,
+                                      const hsPoint3* ladder)
 {
     if (arc.size() < 2)
         return;
@@ -2331,7 +2351,7 @@ void plDX11Pipeline::DrawTeleportGuide(const std::vector<hsPoint3>& arc, const h
     const auto eye = view.GetCameraToWorld().GetTranslate();
     const auto worldToClip = view.GetWorldToNDC();
     const hsColorRGBA warningColor{ 1.f, .69f, .12f, 1.f };
-    const hsColorRGBA color = landing ? hsColorRGBA{ .12f, .93f, 1.f, .95f }
+    const hsColorRGBA color = landing || ladder ? hsColorRGBA{ .12f, .93f, 1.f, .95f }
         : voidWarning ? warningColor : hsColorRGBA{ 1.f, .34f, .16f, .9f };
     D3D11_MAPPED_SUBRESOURCE map{};
     if (FAILED(fImpl->fContext->Map(fImpl->fTeleportArc.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
@@ -2381,6 +2401,16 @@ void plDX11Pipeline::DrawTeleportGuide(const std::vector<hsPoint3>& arc, const h
         fImpl->DrawScreenOverlay(fImpl->fTeleportWarning.Get(), 3, toClip, warningColor, nullptr, false, true);
         fImpl->DrawScreenOverlay(fImpl->fTeleportWarning.Get(), 12, toClip, hsColorRGBA{ .1f, .05f, 0.f, 1.f },
                                  nullptr, false, true, 3);
+    }
+    if (ladder) {
+        auto billboard = view.GetCameraToWorld();
+        auto point = simToWorld * *ladder;
+        const hsVector3 towardEye(&eye, &point);
+        if (towardEye.MagnitudeSquared() > .04f)
+            point += towardEye * (.15f / towardEye.Magnitude());
+        billboard.SetTranslate(&point);
+        fImpl->DrawScreenOverlay(fImpl->fTeleportLadder.Get(), 30, worldToClip * billboard,
+                                 color, nullptr, false, true);
     }
 }
 

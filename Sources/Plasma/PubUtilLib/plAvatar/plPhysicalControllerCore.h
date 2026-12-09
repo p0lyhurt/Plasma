@@ -218,6 +218,16 @@ public:
         (1 << plSimDefs::kGroupExcludeRegion);
     static constexpr float kGravityMagnitude = 32.174f;
 
+    struct LadderTeleport
+    {
+        plKey fEntry;
+        plKey fExit;
+        hsPoint3 fAimPoint;
+        hsPoint3 fDestination;
+        float fHeading;
+        plKey fDestinationWorld;
+    };
+
     // Teleport queries use the controller's simulation space, including in subworlds.
     virtual std::optional<plControllerHitRecord> TraceTeleportSegment(const hsPoint3& start,
                                                                       const hsPoint3& end) const = 0;
@@ -228,6 +238,8 @@ public:
     virtual std::optional<hsPoint3> FindTeleportDrop(const hsPoint3& end, float dropDepth,
                                                      bool canPanicLink,
                                                      bool requireLinkRegion = false) const = 0;
+    virtual std::optional<LadderTeleport> FindTeleportLadder(const hsPoint3& origin, const hsVector3& forward,
+                                                             bool logFailure = false) const = 0;
     bool TeleportTo(const hsPoint3& position, std::optional<float> heading = std::nullopt,
                     const plKey* destinationWorld = nullptr);
 

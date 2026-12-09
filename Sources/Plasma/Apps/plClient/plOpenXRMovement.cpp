@@ -209,6 +209,7 @@ struct plOpenXRMovement::Impl
         std::optional<plControllerHitRecord> fSurface;
         std::optional<hsPoint3> fDestination;
         std::optional<hsPoint3> fDropDestination;
+        std::optional<plPhysicalControllerCore::LadderTeleport> fLadder;
         hsVector3 fAimDirection;
         plKey fSubworld;
     };
@@ -1486,6 +1487,11 @@ struct plOpenXRMovement::Impl
         guide.fSubworld = controller.GetSubworld();
         guide.fArc.reserve(kSegments + 2);
         guide.fArc.push_back(origin);
+        guide.fLadder = controller.FindTeleportLadder(origin, forward);
+        if (guide.fLadder) {
+            guide.fArc.push_back(guide.fLadder->fAimPoint);
+            return guide;
+        }
         const hsVector3 velocity(forward.fX * 36.f, forward.fY * 36.f, forward.fZ * 30.f + 7.f);
         for (int segment = 1; segment <= kSegments; ++segment) {
             const float t = kFlightTime * segment / kSegments;
@@ -1571,13 +1577,25 @@ struct plOpenXRMovement::Impl
             return false;
         if (IsTeleportOriginObstructed(*controller, preview->fArc.front()))
             return false;
-        if (!preview->fDestination && !preview->fDropDestination) {
+        if (!preview->fDestination && !preview->fDropDestination && !preview->fLadder) {
+            controller->FindTeleportLadder(preview->fArc.front(), preview->fAimDirection, true);
             if (preview->fSurface)
                 controller->FindTeleportDestination(*preview->fSurface, preview->fArc.front(), true);
             return false;
         }
         // Confirm that the exact shot shown before release is still safe.
         const auto confirmed = TraceTeleportGuide(*controller, preview->fArc.front(), preview->fAimDirection);
+        if (preview->fLadder) {
+            const auto& ladder = confirmed.fLadder;
+            if (!ladder || ladder->fEntry != preview->fLadder->fEntry || ladder->fExit != preview->fLadder->fExit ||
+                ladder->fDestinationWorld != preview->fLadder->fDestinationWorld ||
+                hsVector3(&ladder->fDestination, &preview->fLadder->fDestination).MagnitudeSquared() >= .01f ||
+                !controller->TeleportTo(ladder->fDestination, ladder->fHeading, &ladder->fDestinationWorld))
+                return false;
+            ResetTrackingCenter();
+            hsStatusMessage("OpenXR movement: teleported to the opposite ladder exit.");
+            return true;
+        }
         if (preview->fDropDestination) {
             if (!confirmed.fDropDestination ||
                 hsVector3(&*confirmed.fDropDestination, &*preview->fDropDestination).MagnitudeSquared() >= .01f ||
@@ -3094,7 +3112,8 @@ struct plOpenXRMovement::Impl
                     if (warning)
                         warning->fZ = guide.fArc.front().fZ;
                     fStereo->DrawTeleportGuide(guide.fArc, simToWorld, surface ? &surface->Point : nullptr,
-                                               surface ? &surface->Normal : nullptr, warning ? &*warning : nullptr);
+                                               surface ? &surface->Normal : nullptr, warning ? &*warning : nullptr,
+                                               guide.fLadder ? &guide.fLadder->fAimPoint : nullptr);
                 }
             }
             fStereo->DrawMotionVignette(fMotionVignette * .82f);

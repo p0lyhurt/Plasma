@@ -104,6 +104,8 @@ public:
     std::optional<hsPoint3> FindTeleportDrop(const hsPoint3& end, float dropDepth,
                                              bool canPanicLink,
                                              bool requireLinkRegion) const override;
+    std::optional<LadderTeleport> FindTeleportLadder(const hsPoint3& origin, const hsVector3& forward,
+                                                     bool logFailure) const override;
 
     /** Moves the controller using a collide and slide algorithm. */
     Collisions Move(const hsVector3& displacement, float delSecs, plSimDefs::Group colGroups) override;

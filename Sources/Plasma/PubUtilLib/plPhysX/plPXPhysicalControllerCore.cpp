@@ -64,6 +64,7 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 
 #include "plAvatar/plArmatureMod.h"
 #include "plAvatar/plAvBrainHuman.h"
+#include "plAvatar/plAvLadderModifier.h"
 #include "plDrawable/plDrawableGenerator.h"
 #include "plMessage/plCollideMsg.h"
 #include "plModifier/plDetectorLog.h"
@@ -500,6 +501,34 @@ static physx::PxQueryFilterData WalkingQueryFilter(uint32_t groups = plPhysicalC
     data.SetGroups(groups);
     return physx::PxQueryFilterData(data, physx::PxQueryFlag::eSTATIC |
         physx::PxQueryFlag::eDYNAMIC | physx::PxQueryFlag::ePREFILTER);
+}
+
+struct plPXTeleportLadderEntry
+{
+    const plSceneObject* fObject;
+    const plAvLadderMod* fNative;
+    const plLogicModifier* fScripted;
+};
+
+static std::optional<plPXTeleportLadderEntry> GetLadderEntry(const physx::PxRigidActor& actor)
+{
+    const auto* actorData = static_cast<const plPXActorData*>(actor.userData);
+    const auto* physical = actorData ? actorData->GetPhysical() : nullptr;
+    const auto key = physical ? physical->GetObjectKey() : plKey{};
+    const auto* object = key ? plSceneObject::ConvertNoRef(key->ObjectIsLoaded()) : nullptr;
+    if (!object)
+        return std::nullopt;
+    if (const auto* ladder = plAvLadderMod::ConvertNoRef(object->GetModifierByType(plAvLadderMod::Index()))) {
+        if (ladder->IsEnabled())
+            return plPXTeleportLadderEntry{ object, ladder, nullptr };
+        return std::nullopt;
+    }
+    for (size_t i = 0; i < object->GetNumModifiers(); ++i) {
+        const auto* logic = plLogicModifier::ConvertNoRef(object->GetModifier(i));
+        if (logic && !logic->Disabled() && logic->GetVRTeleportLadderPartner())
+            return plPXTeleportLadderEntry{ object, nullptr, logic };
+    }
+    return std::nullopt;
 }
 
 class plPXTeleportPathFilter : public plPXControllerFilterCallback
@@ -1131,6 +1160,268 @@ std::optional<hsPoint3> plPXPhysicalControllerCore::IFindTeleportDrop(const hsPo
     }
 
     return destination;
+}
+
+std::optional<plPhysicalControllerCore::LadderTeleport> plPXPhysicalControllerCore::FindTeleportLadder(
+    const hsPoint3& origin, const hsVector3& forward, bool logFailure) const
+{
+    constexpr float kAimRange = 24.f;
+    constexpr float kApproachRange = 16.f;
+    const auto feet = plPXConvert::ExtPoint(fController->getFootPosition());
+    auto* scene = fController->getScene();
+    const auto* subworld = GetSubworldCI();
+    class LadderFilter : public plPXControllerFilterCallback
+    {
+        physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData& data,
+                                              const physx::PxShape* shape,
+                                              const physx::PxRigidActor* actor,
+                                              physx::PxHitFlags& flags) override
+        {
+            if (plPXControllerFilterCallback::preFilter(data, shape, actor, flags) == physx::PxQueryHitType::eNONE)
+                return physx::PxQueryHitType::eNONE;
+            return GetLadderEntry(*actor) ? physx::PxQueryHitType::eTOUCH : physx::PxQueryHitType::eNONE;
+        }
+    } ladderFilter;
+    struct End
+    {
+        plPXTeleportLadderEntry fEntry;
+        hsPoint3 fSeek;
+        hsVector3 fInward;
+        const physx::PxShape* fShape;
+        physx::PxTransform fPose;
+        physx::PxScene* fScene;
+        plKey fWorld;
+
+        plKey GetKey() const { return fEntry.fNative ? fEntry.fNative->GetKey() : fEntry.fScripted->GetKey(); }
+        const std::vector<plKey>* GetGuards() const
+        {
+            if (fEntry.fScripted)
+                return &fEntry.fScripted->GetVRTeleportLadderGuards();
+            return nullptr;
+        }
+    };
+    const auto detectorQuery = WalkingQueryFilter(1 << plSimDefs::kGroupDetector);
+    const auto collectEnds = [&](const hsPoint3& center, const physx::PxVec3& halfExtents,
+                                 physx::PxScene* detectorScene, const plCoordinateInterface* detectorWorld,
+                                 const plKey& worldKey) {
+        physx::PxOverlapBufferN<32> hits;
+        detectorScene->overlap(physx::PxBoxGeometry(halfExtents), physx::PxTransform(plPXConvert::Point(center)),
+                               hits, detectorQuery, &ladderFilter);
+        std::vector<End> ends;
+        for (physx::PxU32 i = 0; i < hits.getNbTouches(); ++i) {
+            const auto& hit = hits.getTouch(i);
+            const auto entry = GetLadderEntry(*hit.actor);
+            if (!entry)
+                continue;
+            const auto* object = entry->fNative ? entry->fNative->GetTarget() : entry->fObject;
+            const auto* coords = object ? object->GetCoordinateInterface() : nullptr;
+            if (!coords)
+                continue;
+            auto seek = coords->GetLocalToWorld().GetTranslate();
+            hsVector3 inward = entry->fNative ? entry->fNative->GetLadderView() : hsVector3(0.f, 0.f, 0.f);
+            if (detectorWorld) {
+                seek = detectorWorld->GetWorldToLocal() * seek;
+                inward = detectorWorld->GetWorldToLocal() * inward;
+            }
+            inward.fZ = 0.f;
+            if (entry->fNative) {
+                if (inward.MagnitudeSquared() < .01f)
+                    continue;
+                inward.Normalize();
+            }
+            ends.push_back({ *entry, seek, inward, hit.shape, physx::PxShapeExt::getGlobalPose(*hit.shape, *hit.actor),
+                             detectorScene, worldKey });
+        }
+        return ends;
+    };
+    const auto entries = collectEnds(feet, physx::PxVec3(kApproachRange, kApproachRange, 4.f), scene, subworld, fWorldKey);
+    if (entries.empty())
+        return std::nullopt;
+
+    const auto obstruction = TraceTeleportSegment(origin, origin + forward * kAimRange);
+    const float aimLimit = obstruction ? obstruction->Displacement + .15f : kAimRange;
+    const auto rayDistance = [&](const physx::PxGeometry& geometry, const physx::PxTransform& pose, float limit) {
+        physx::PxRaycastHit hit;
+        if (physx::PxGeometryQuery::raycast(plPXConvert::Point(origin), plPXConvert::Vector(forward), geometry, pose,
+                                           limit, physx::PxHitFlag::eDEFAULT, 1, &hit))
+            return hit.distance;
+        return std::numeric_limits<float>::infinity();
+    };
+    const hsVector3 up(0.f, 0.f, 1.f);
+    plPXTeleportPathFilter pathFilter;
+    auto landingQuery = WalkingQueryFilter(kWalkCollisionGroups | (1 << plSimDefs::kGroupDetector));
+    landingQuery.flags |= physx::PxQueryFlag::eNO_BLOCK;
+    const auto findStand = [&](const End& end, bool approaching) -> std::optional<hsPoint3> {
+        const auto away = -end.fInward;
+        const auto side = away % up;
+        const auto towardAvatar = hsVector3(&feet, &end.fSeek);
+        const float sideSign = approaching && towardAvatar * side < 0.f ? -1.f : 1.f;
+        const auto preferredSide = side * sideSign;
+        const float probeDepth = end.fEntry.fNative ? 2.5f : 4.f;
+        // Crosswise exits can have walkable floor beside the trigger even
+        // when the floor ends too close for a straight dismount.
+        const auto angledAway = away * .258819f;
+        const auto angledSide = preferredSide * .965926f;
+        const hsVector3 headings[] = { away, angledAway + angledSide, angledAway - angledSide,
+                                      preferredSide, -preferredSide };
+        for (const auto& heading : headings) {
+            for (float distance = fRadius + kContactOffset; distance <= 7.f; distance += .35f) {
+                const auto stand = end.fSeek + heading * distance;
+                const auto ground = TraceTeleportSegmentInScene(*end.fScene, stand + up * 2.f, stand - up * probeDepth);
+                if (!ground || ground->Normal.fZ < fController->getSlopeLimit())
+                    continue;
+                const auto foot = ground->Point + up * (.08f + (fRadius + kContactOffset) * (1.f / ground->Normal.fZ - 1.f));
+                const auto [capsule, pose] = IGetCapsule(foot);
+                physx::PxOverlapBufferN<1> overlap;
+                if (physx::PxGeometryQuery::overlap(capsule, pose, end.fShape->getGeometry().any(), end.fPose) ||
+                    end.fScene->overlap(capsule, pose, overlap, landingQuery, &pathFilter))
+                    continue;
+                const auto chest = up * 2.f;
+                if (TraceTeleportSegmentInScene(*end.fScene, end.fSeek + chest, foot + chest, end.GetGuards()))
+                    break;
+                if (approaching && hsVector3(&foot, &feet).MagnitudeSquared() > 1.f &&
+                    !FindTeleportDestination(*ground, origin, false))
+                    continue;
+                return foot;
+            }
+        }
+        return std::nullopt;
+    };
+
+    std::optional<LadderTeleport> result;
+    float closestAim = std::numeric_limits<float>::infinity();
+    for (auto entry : entries) {
+        const hsVector3 fromFeet(&entry.fSeek, &feet);
+        if (std::abs(fromFeet.fZ) > 4.f || fromFeet.MagnitudeSquared() > kApproachRange * kApproachRange)
+            continue;
+        std::optional<End> exit;
+        if (const auto* native = entry.fEntry.fNative) {
+            const float expectedHeight = 6.f + 2.f * native->GetLoops();
+            const float sign = native->GetGoingUp() ? 1.f : -1.f;
+            const auto exits = collectEnds(entry.fSeek + entry.fInward * 2.f + up * (sign * expectedHeight),
+                                           physx::PxVec3(7.f, 7.f, 4.f), scene, subworld, fWorldKey);
+            float bestScore = std::numeric_limits<float>::infinity();
+            for (const auto& candidate : exits) {
+                const auto* other = candidate.fEntry.fNative;
+                if (!other || other->GetGoingUp() == native->GetGoingUp() ||
+                    other->GetLoops() != native->GetLoops() || other->GetType() != native->GetType())
+                    continue;
+                const hsVector3 delta(&candidate.fSeek, &entry.fSeek);
+                const float heightError = std::abs(delta.fZ * sign - expectedHeight);
+                const hsVector3 offset(delta.fX, delta.fY, 0.f);
+                if (delta.fZ * sign <= 0.f || heightError > 3.f ||
+                    offset * entry.fInward < .5f || offset * candidate.fInward > -.5f ||
+                    (entry.fInward * candidate.fInward) > -.5f)
+                    continue;
+                const float score = heightError + (offset - entry.fInward * 4.5f).Magnitude();
+                if (score < bestScore) {
+                    exit = candidate;
+                    bestScore = score;
+                }
+            }
+        } else {
+            // Scripted ladder detectors can move along with their platforms.
+            const auto& partnerKey = entry.fEntry.fScripted->GetVRTeleportLadderPartner();
+            const auto* partner = plLogicModifier::ConvertNoRef(partnerKey->ObjectIsLoaded());
+            if (!partner || partner->Disabled() || partner->GetVRTeleportLadderPartner() != entry.GetKey())
+                continue;
+            const auto* object = partner->GetTarget();
+            const auto* coords = object ? object->GetCoordinateInterface() : nullptr;
+            const auto* sim = object ? object->GetSimulationInterface() : nullptr;
+            const auto* physical = sim ? sim->GetPhysical() : nullptr;
+            if (!coords || !physical)
+                continue;
+            const auto exitWorldKey = physical->GetWorldKey();
+            const auto* exitWorld = exitWorldKey ? plSceneObject::ConvertNoRef(exitWorldKey->ObjectIsLoaded()) : nullptr;
+            const auto* exitCoords = exitWorld ? exitWorld->GetCoordinateInterface() : nullptr;
+            auto* exitScene = plSimulationMgr::GetInstance()->GetPhysX()->FindScene(exitWorldKey);
+            if (!exitScene || (exitWorldKey && !exitCoords))
+                continue;
+            const auto worldCenter = coords->GetLocalToWorld().GetTranslate();
+            const auto center = exitCoords ? exitCoords->GetWorldToLocal() * worldCenter : worldCenter;
+            const auto exits = collectEnds(center, physx::PxVec3(4.f), exitScene, exitCoords, exitWorldKey);
+            for (const auto& candidate : exits) {
+                if (candidate.fEntry.fScripted != partner)
+                    continue;
+                const auto seekInSource = subworld ? subworld->GetWorldToLocal() * worldCenter : worldCenter;
+                const hsVector3 delta(&seekInSource, &entry.fSeek);
+                hsVector3 offset(delta.fX, delta.fY, 0.f);
+                if (std::abs(delta.fZ) < 2.f || offset.MagnitudeSquared() < .25f)
+                    continue;
+                offset.Normalize();
+                entry.fInward = offset;
+                exit = candidate;
+                auto exitInward = subworld ? subworld->GetLocalToWorld() * -offset : -offset;
+                if (exitCoords)
+                    exitInward = exitCoords->GetWorldToLocal() * exitInward;
+                exitInward.fZ = 0.f;
+                exitInward.Normalize();
+                exit->fInward = exitInward;
+                break;
+            }
+        }
+        if (!exit)
+            continue;
+
+        // The exporter stores the two approach directions but no key for
+        // the rungs. The shaft lies between the two authored seek positions.
+        auto exitSeek = exit->fSeek;
+        const bool sameWorld = entry.fScene == exit->fScene;
+        if (!sameWorld) {
+            const auto* exitObject = exit->fEntry.fObject;
+            exitSeek = exitObject->GetCoordinateInterface()->GetLocalToWorld().GetTranslate();
+            if (subworld)
+                exitSeek = subworld->GetWorldToLocal() * exitSeek;
+        }
+        const bool goingUp = exitSeek.fZ > entry.fSeek.fZ;
+        const float climbHeight = std::abs(exitSeek.fZ - entry.fSeek.fZ);
+        const auto shaft = entry.fSeek + (exitSeek - entry.fSeek) * .5f;
+        const auto normal = plPXConvert::Vector(goingUp ? entry.fInward : -entry.fInward);
+        const physx::PxTransform shaftPose(plPXConvert::Point(shaft),
+            physx::PxShortestRotation(physx::PxVec3(1.f, 0.f, 0.f), normal));
+        const physx::PxBoxGeometry shaftVolume(.85f, 1.6f, climbHeight * .5f);
+        const auto guards = entry.GetGuards();
+        float limit = aimLimit;
+        if (guards && !guards->empty() && obstruction) {
+            const auto unguarded = TraceTeleportSegmentInScene(*scene, origin, origin + forward * kAimRange, guards);
+            limit = unguarded ? unguarded->Displacement + .15f : kAimRange;
+        }
+        const float aim = std::min(rayDistance(entry.fShape->getGeometry().any(), entry.fPose, limit),
+                                   rayDistance(shaftVolume, shaftPose, limit));
+        if (aim >= closestAim)
+            continue;
+
+        if (sameWorld) {
+            const auto& lower = goingUp ? entry : *exit;
+            auto lane = shaft - lower.fInward * 1.5f;
+            lane.fZ = std::min(entry.fSeek.fZ, exitSeek.fZ) + .35f;
+            auto laneTop = lane;
+            laneTop.fZ = std::max(entry.fSeek.fZ, exitSeek.fZ) - .35f;
+            if (auto obstruction = TraceTeleportSegmentInScene(*scene, lane, laneTop, guards)) {
+                if (logFailure)
+                    hsStatusMessageF("OpenXR movement: ladder shaft blocked by {}.", obstruction->PhysHit->GetName());
+                continue;
+            }
+        }
+
+        if (!findStand(entry, true)) {
+            if (logFailure)
+                hsStatusMessage("OpenXR movement: no clear approach to the ladder.");
+            continue;
+        }
+        const auto dismount = findStand(*exit, false);
+        if (!dismount) {
+            if (logFailure)
+                hsStatusMessage("OpenXR movement: no clear dismount from the ladder.");
+            continue;
+        }
+
+        const auto away = -exit->fInward;
+        closestAim = aim;
+        result = LadderTeleport{ entry.GetKey(), exit->GetKey(), origin + forward * aim,
+                                  *dismount, std::atan2(away.fX, -away.fY), exit->fWorld };
+    }
+    return result;
 }
 
 plPhysicalControllerCore::Collisions plPXPhysicalControllerCore::Move(const hsVector3& velocity,

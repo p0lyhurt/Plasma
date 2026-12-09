@@ -504,6 +504,10 @@ def PtOpenVRSettings():
     """Opens the dedicated OpenXR settings panel if available."""
     ...
 
+def PtRegisterVRTeleportLadder(bottom, top, available=True, guards=None):
+    """Pair ladder activators for VR teleport, with optional keys for the climb's collision proxies."""
+    ...
+
 def PtRegisterVRTeleportLinkRegion(activator):
     """Mark an existing scripted link volume for VR teleport previews."""
     ...

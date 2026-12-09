@@ -208,6 +208,14 @@ class kdshPillarRoom(ptResponder):
             SolutionLadderBtm.enable()
             SolutionLadderTop.enable()
 
+        registerLadder = globals().get("PtRegisterVRTeleportLadder")
+        if registerLadder:
+            for bottom, top in ((Ladderbox1, Ladderbox2), (Ladderbox3, Ladderbox4),
+                                (Ladderbox5, Ladderbox6), (Ladderbox7, Ladderbox8),
+                                (SolutionLadderBtm, SolutionLadderTop)):
+                if len(bottom.value) == len(top.value) == 1:
+                    registerLadder(bottom.value[0], top.value[0])
+
 
     def OnNotify(self,state,id,events):
         global Resetting

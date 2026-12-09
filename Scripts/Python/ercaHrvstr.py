@@ -144,6 +144,14 @@ class ercaHrvstr(ptResponder):
         self.id = 7025
         self.version = 8
 
+    def _updateVRTeleportLadder(self):
+        registerLadder = globals().get("PtRegisterVRTeleportLadder")
+        if registerLadder and len(ActLadderBtm.value) == len(ActLadderTop.value) == 1:
+            # The lowering responder enables the activators directly. The
+            # teleport query checks their live state after the vehicle stops.
+            available = not (boolMoving or boolDrvLev or callHrvstr)
+            registerLadder(ActLadderBtm.value[0], ActLadderTop.value[0], available)
+
 
     def OnFirstUpdate(self):
         pass
@@ -259,6 +267,8 @@ class ercaHrvstr(ptResponder):
             PtDebugPrint("ERROR: ercaHrvstr.OnServerInitComplete():\tERROR reading age SDL")
             boolGate = 0
         PtDebugPrint("DEBUG: ercaHrvstr.OnServerInitComplete():\t%s = %d" % (SDLDockGate.value,boolGate) )
+
+        self._updateVRTeleportLadder()
 
         if boolRev:
             RespRevKnobDwn.run(self.key,fastforward=1)
@@ -404,6 +414,7 @@ class ercaHrvstr(ptResponder):
                     
         if VARname == SDLHrvstrDrvLev.value:
             boolDrvLev = ageSDL[SDLHrvstrDrvLev.value][0]
+            self._updateVRTeleportLadder()
             if boolDrvLev:
                 if callHrvstr:
                     PtDebugPrint("onSDLnotify for drvlev, if callHrvstr true will DriveHrvstr")
@@ -445,6 +456,7 @@ class ercaHrvstr(ptResponder):
         
         if VARname == SDLHrvstrMoving.value:
             boolMoving = ageSDL[SDLHrvstrMoving.value][0]
+            self._updateVRTeleportLadder()
             if boolMoving and self.sceneobject.isLocallyOwned():
                 ageSDL[SDLHrvstrPos.value] = (2,)
         
@@ -547,11 +559,6 @@ class ercaHrvstr(ptResponder):
         if (id == RespLadderGoUp.id):
             self.DriveHrvstr()
         
-        if (id == RespLadderGoDwn.id):
-            pass
-            #ActLadderTop.enable()
-            #ActLadderBtm.enable()
-        
         if (id == ActCarNotReady.id and state) and self.sceneobject.isLocallyOwned():
             ageSDL[SDLCarPos.value] = (0,)
         
@@ -618,6 +625,7 @@ class ercaHrvstr(ptResponder):
         if (id == RespCallHrvstrBtnDwn.id):
             if byteCarPos == 3 and bytePos != 4:
                 callHrvstr = 1
+                self._updateVRTeleportLadder()
                 if boolMoving:
                     PtDebugPrint("in RespCallHrvstrBtnDown, will now run lev auto up")
                     RespDrvLevAutoUp.run(self.key)
@@ -728,6 +736,7 @@ class ercaHrvstr(ptResponder):
                 if callHrvstr:
                     RespCallHrvstrBtnUp.run(self.key)
                     callHrvstr = 0
+                    self._updateVRTeleportLadder()
                 RespDrvLevAutoUp.run(self.key)
             RespHrvstrStop.run(self.key)
             if byteCarPos == 0 or byteCarPos == 1:
