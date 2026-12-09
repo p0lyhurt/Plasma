@@ -42,6 +42,7 @@ public:
     void AddOverlay(plRenderRequest* request);
     void AddRenderTexture(plRenderRequest* request);
     void FinishFrame(plPageTreeMgr* pages, plPipeline* desktop);
+    void DrawLoadingFrame(plPipeline& desktop);
     void DrawControllers(plPipeline* pipeline);
     void Shutdown();
 };

@@ -1805,6 +1805,10 @@ bool plClient::IDrawProgress() {
     plProgressMgr::GetInstance()->Draw( fPipeline );
     fPipeline->RenderScreenElements();
     fPipeline->EndRender();
+#ifdef PLASMA_OPENXR_CLIENT
+    if (fOpenXRMovement)
+        fOpenXRMovement->DrawLoadingFrame(*fPipeline);
+#endif
     plProfile_EndTiming(DrawTime);
 
     plProfileManager::Instance().EndFrame();

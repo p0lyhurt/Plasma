@@ -248,6 +248,7 @@ class plProgressMgr
         plProgressMgrCallbackProc SetCallbackProc( plProgressMgrCallbackProc proc );
 
         bool        IsActive() const { return (fOperations != nullptr); }
+        const plOperationProgress* GetOperations() const { return fOperations; }
 
         void    CancelAllOps();
 };

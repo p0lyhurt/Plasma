@@ -44,6 +44,8 @@ the Free Software Foundation, either version 3 of the License, or
 #include "plAvatar/plAvatarMgr.h"
 #include "plAvatar/plPhysicalControllerCore.h"
 #include "plAvatar/plSwimRegion.h"
+#include "plClientResMgr/plClientResMgr.h"
+#include "plProgressMgr/plProgressMgr.h"
 #include "plDrawable/plAccessGeometry.h"
 #include "plDrawable/plAccessSpan.h"
 #include "plDrawable/plDrawableGenerator.h"
@@ -171,6 +173,7 @@ struct plOpenXRMovement::Impl
     std::optional<hsPoint3> fSettingsCursor;
     std::optional<XrFrameState> fPendingFrame;
     std::optional<hsMatrix44> fStereoReference;
+    std::optional<hsMatrix44> fLoadingAnchor;
     bool fUsingAuthoredView = false;
     std::optional<ST::string> fLoggedStereoAge;
     std::vector<hsRef<plRenderRequest>> fOverlays;
@@ -3330,7 +3333,7 @@ struct plOpenXRMovement::Impl
 
     bool RenderProjectionViews(XrTime displayTime, plPageTreeMgr* pages, plPipeline* desktop,
                                std::vector<XrCompositionLayerProjectionView>& projectionViews,
-                               std::array<uint32_t, 2>& eyeDraws)
+                               std::array<uint32_t, 2>& eyeDraws, bool loading)
     {
         std::vector<XrView> views(fViewConfig.size(), XrView{ XR_TYPE_VIEW });
         XrViewLocateInfo locateInfo{ XR_TYPE_VIEW_LOCATE_INFO };
@@ -3351,7 +3354,26 @@ struct plOpenXRMovement::Impl
 
         std::optional<hsMatrix44> origin;
         std::optional<hsMatrix44> headToWorld;
-        if (fStereo && pages && desktop && !pages->Empty()) {
+        plMipmap* loadingImage = nullptr;
+        float loadingProgress = -1.f;
+        if (loading && fStereo && desktop) {
+            if (!fLoadingAnchor) {
+                XrPosef head;
+                if (LocateTrackedPose(fHeadSpace, fLocalSpace, displayTime, head))
+                    fLoadingAnchor = LocalPose(head);
+            }
+            const auto* progress = plProgressMgr::GetInstance();
+            if (const auto count = progress->NumLoadingFrames()) {
+                const auto frame = static_cast<uint64_t>(displayTime / 30'000'000) % count;
+                loadingImage = plClientResMgr::Instance().getResource(plProgressMgr::GetLoadingFrameID(frame));
+            }
+            for (auto* operation = progress->GetOperations(); operation; operation = operation->GetNext()) {
+                if (operation->GetMax() > 0.f) {
+                    loadingProgress = std::clamp(operation->GetProgress() / operation->GetMax(), 0.f, 1.f);
+                    break;
+                }
+            }
+        } else if (fStereo && pages && desktop && !pages->Empty()) {
             origin = StereoOrigin(*desktop, displayTime);
             if (!origin)
                 return false;
@@ -3406,7 +3428,22 @@ struct plOpenXRMovement::Impl
             auto* target = fRenderTargets[imageIndex * views.size() + view].Get();
             const uint32_t width = fViewConfig[view].recommendedImageRectWidth;
             const uint32_t height = fViewConfig[view].recommendedImageRectHeight;
-            if (origin) {
+            if (loading && fStereo && desktop && fLoadingAnchor) {
+                plViewTransform eyeView;
+                eyeView.SetScreenSize(static_cast<uint16_t>(width), static_cast<uint16_t>(height));
+                eyeView.SetViewPort(0.f, 0.f, 1.f, 1.f);
+                eyeView.SetDepth(.05f, 100.f);
+                eyeView.SetWidths(-std::tan(views[view].fov.angleRight), -std::tan(views[view].fov.angleLeft));
+                eyeView.SetHeights(-std::tan(views[view].fov.angleUp), -std::tan(views[view].fov.angleDown));
+                const auto eyeToLocal = LocalPose(views[view].pose);
+                hsMatrix44 localToEye;
+                eyeToLocal.GetInverse(&localToEye);
+                eyeView.SetCameraTransform(localToEye, eyeToLocal);
+                fStereo->BeginView(target, eyeView, *desktop);
+                fStereo->DrawScreenFade(1.f);
+                fStereo->DrawLoadingPanel(loadingImage, loadingProgress, ScreenProjection(eyeView, *fLoadingAnchor, 1.f));
+                fStereo->EndView(target);
+            } else if (origin) {
                 eyeDraws[view] = DrawEye(*pages, *desktop, *origin, headToWorld, views[view], target,
                                         width, height, fadeOpacity, capturedPages);
             } else {
@@ -3473,7 +3510,7 @@ struct plOpenXRMovement::Impl
         }
     }
 
-    void Update()
+    void Update(bool loading = false)
     {
         FinishFrame(nullptr, nullptr);
         fRoomScaleHead.reset();
@@ -3506,6 +3543,8 @@ struct plOpenXRMovement::Impl
         }
 
         fPendingFrame = frameState;
+        if (loading)
+            return;
         if (cyMisc::fVRSettings.fRecenterRequested ||
             (fRecenterTime && frameState.predictedDisplayTime >= *fRecenterTime)) {
             fStereoReference.reset();
@@ -3526,23 +3565,36 @@ struct plOpenXRMovement::Impl
         UpdateScreenPointer(frameState.predictedDisplayTime, actionsSynced);
     }
 
-    void FinishFrame(plPageTreeMgr* pages, plPipeline* desktop)
+    void DrawLoadingFrame(plPipeline& desktop)
+    {
+        if (!fStereo)
+            return;
+        if (!fPendingFrame)
+            Update(true);
+        FinishFrame(nullptr, &desktop, true);
+    }
+
+    void FinishFrame(plPageTreeMgr* pages, plPipeline* desktop, bool loading = false)
     {
         if (!fPendingFrame)
             return;
 
         const XrFrameState frameState = *fPendingFrame;
         fPendingFrame.reset();
-        if (fStereo && pages && desktop) {
+        if (!loading)
+            fLoadingAnchor.reset();
+        if (fStereo && desktop && (pages || loading)) {
             fStereo->StartFrame();
-            for (const auto& request : fRenderTextures)
-                fStereo->DrawRenderTexture(*request, *pages, *desktop);
+            if (pages) {
+                for (const auto& request : fRenderTextures)
+                    fStereo->DrawRenderTexture(*request, *pages, *desktop);
+            }
         }
         fRenderTextures.clear();
         std::vector<XrCompositionLayerProjectionView> projectionViews;
         std::array<uint32_t, 2> eyeDraws{};
         bool hasProjection = frameState.shouldRender == XR_TRUE &&
-            RenderProjectionViews(frameState.predictedDisplayTime, pages, desktop, projectionViews, eyeDraws);
+            RenderProjectionViews(frameState.predictedDisplayTime, pages, desktop, projectionViews, eyeDraws, loading);
         fOverlays.clear();
 
         XrCompositionLayerProjection projection{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
@@ -3827,6 +3879,11 @@ void plOpenXRMovement::AddRenderTexture(plRenderRequest* request)
 void plOpenXRMovement::FinishFrame(plPageTreeMgr* pages, plPipeline* desktop)
 {
     fImpl->FinishFrame(pages, desktop);
+}
+
+void plOpenXRMovement::DrawLoadingFrame(plPipeline& desktop)
+{
+    fImpl->DrawLoadingFrame(desktop);
 }
 
 void plOpenXRMovement::DrawControllers(plPipeline* pipeline)

@@ -51,6 +51,7 @@ public:
     void EndPuzzleView();
     void DrawPuzzleView(const hsMatrix44& toClip);
     void DrawMenuImage(plDynamicTextMap& image, const hsMatrix44& toClip);
+    void DrawLoadingPanel(plMipmap* image, float progress, const hsMatrix44& toClip);
     void DrawOverlay(const plRenderRequest& request, const hsMatrix44* displayProjection);
     void DrawCursor(const hsMatrix44& cursorToClip, bool pressed, bool dark = false);
     void DrawTeleportGuide(const std::vector<hsPoint3>& arc, const hsMatrix44& simToWorld,

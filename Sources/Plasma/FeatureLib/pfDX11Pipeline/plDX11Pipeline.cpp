@@ -2336,6 +2336,32 @@ void plDX11Pipeline::DrawMenuImage(plDynamicTextMap& image, const hsMatrix44& to
     }
 }
 
+void plDX11Pipeline::DrawLoadingPanel(plMipmap* image, float progress, const hsMatrix44& toClip)
+{
+    if (auto* texture = fImpl->GetBitmapTexture(image)) {
+        hsMatrix44 art;
+        const hsVector3 scale(.68f, .68f, 1.f);
+        art.MakeScaleMat(&scale);
+        const hsPoint3 center(0.f, .12f, 0.f);
+        art.SetTranslate(&center);
+        fImpl->DrawScreenOverlay(fImpl->fClothingQuad.Get(), 6, toClip * art,
+                                 hsColorRGBA{ 1.f, 1.f, 1.f, 1.f }, texture);
+    }
+    if (progress < 0.f)
+        return;
+    const auto bar = [&](float completion, const hsColorRGBA& color) {
+        const hsVector3 scale(.75f * completion, .027f, 1.f);
+        const hsPoint3 center(-.75f + scale.fX, -.76f, 0.f);
+        hsMatrix44 transform;
+        transform.MakeScaleMat(&scale);
+        transform.SetTranslate(&center);
+        fImpl->DrawScreenOverlay(fImpl->fClothingQuad.Get(), 6, toClip * transform, color);
+    };
+    bar(1.f, hsColorRGBA{ .19f, .17f, .23f, 1.f });
+    if (progress > 0.f)
+        bar(progress, hsColorRGBA{ .62f, .59f, .67f, 1.f });
+}
+
 void plDX11Pipeline::DrawOverlay(const plRenderRequest& request, const hsMatrix44* displayProjection)
 {
     const auto previousView = GetViewTransform();
