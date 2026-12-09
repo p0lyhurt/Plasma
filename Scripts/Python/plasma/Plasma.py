@@ -512,6 +512,10 @@ def PtRegisterVRTeleportLinkRegion(activator):
     """Mark an existing scripted link volume for VR teleport previews."""
     ...
 
+def PtRegisterVRTeleportSubworldExit(activator, guard=None):
+    """Mark a volume whose exit switches the avatar to the main world. The guard marks the side that stays in the subworld."""
+    ...
+
 def PtGetInitPath():
     """Returns the path to the client's init directory."""
     ...

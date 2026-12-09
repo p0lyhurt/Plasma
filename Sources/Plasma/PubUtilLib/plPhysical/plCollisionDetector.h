@@ -213,6 +213,8 @@ public:
     bool MsgReceive(plMessage* msg) override;
     void SetSubworldKey(plKey pKey) { fSub = std::move(pKey); }
     void SetTriggerOnExit(bool b) { fOnExit = b; }
+    const plKey& GetSubworldKey() const { return fSub; }
+    bool TriggersOnExit() const { return fOnExit; }
 
     CLASSNAME_REGISTER( plSubworldRegionDetector );
     GETINTERFACE_ANY( plSubworldRegionDetector, plCollisionDetector );

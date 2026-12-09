@@ -55,7 +55,9 @@ protected:
     std::vector<plConditionalObject*> fConditionList;
     plKey fVRTeleportLadderPartner;
     std::vector<plKey> fVRTeleportLadderGuards;
+    bool fVRTeleportSubworldExit = false;
     bool fVRTeleportLinkRegion = false;
+    plKey fVRTeleportSubworldExitGuard;
 
     void PreTrigger(bool netRequest) override;
     void UpdateSharedState(bool triggered) const override;
@@ -84,8 +86,16 @@ public:
         fVRTeleportLadderPartner = std::move(partner);
         fVRTeleportLadderGuards = std::move(guards);
     }
+    bool IsVRTeleportSubworldExit() const { return fVRTeleportSubworldExit; }
     bool IsVRTeleportLinkRegion() const { return fVRTeleportLinkRegion; }
     void SetVRTeleportLinkRegion() { fVRTeleportLinkRegion = true; }
+    const plKey& GetVRTeleportSubworldExitGuard() const { return fVRTeleportSubworldExitGuard; }
+    void SetVRTeleportSubworldExit(plKey guard)
+    {
+        fVRTeleportSubworldExit = true;
+        fVRTeleportSubworldExitGuard = std::move(guard);
+    }
+
     void VolumeIgnoreExtraEnters(bool ignore = true); // hack for garrison
     void VolumeNoArbitration(bool noArbitration = true);
 

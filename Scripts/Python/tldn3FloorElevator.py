@@ -172,6 +172,10 @@ class tldn3FloorElevator(ptResponder):
         # Don't wait for server arbitration to exit the subworld, otherwise the player may fall
         # through the floor. Dagnabbit!
         actSubworld.volumeSensorNoArbitration()
+        registerExit = globals().get("PtRegisterVRTeleportSubworldExit")
+        if registerExit:
+            for activator in actSubworld.value:
+                registerExit(activator)
 
     def OnSDLNotify(self,VARname,SDLname,playerID,tag):
         global elevPwrOn

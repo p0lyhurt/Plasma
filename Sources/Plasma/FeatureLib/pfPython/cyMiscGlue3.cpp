@@ -728,6 +728,31 @@ PYTHON_GLOBAL_METHOD_DEFINITION(PtRegisterVRTeleportLinkRegion, args,
     PYTHON_RETURN_BOOL(logic != nullptr);
 }
 
+PYTHON_GLOBAL_METHOD_DEFINITION(PtRegisterVRTeleportSubworldExit, args,
+    "Params: activator, guard=None\nMarks a volume whose exit switches the avatar to the main world. An optional guard marks the side that stays in the subworld.")
+{
+    PyObject* keyObj;
+    PyObject* guardObj = Py_None;
+    if (!PyArg_ParseTuple(args, "O|O", &keyObj, &guardObj))
+        PYTHON_RETURN_ERROR;
+    if (!pyKey::Check(keyObj) || (guardObj != Py_None && !pyKey::Check(guardObj))) {
+        PyErr_SetString(PyExc_TypeError, "PtRegisterVRTeleportSubworldExit expects an activator key and an optional guard activator key");
+        PYTHON_RETURN_ERROR;
+    }
+    auto* logic = GetVRTeleportActivator(pyKey::ConvertFrom(keyObj)->getKey());
+    plKey guard;
+    if (guardObj != Py_None) {
+        const auto* guardLogic = GetVRTeleportActivator(pyKey::ConvertFrom(guardObj)->getKey());
+        const auto* guardTarget = guardLogic ? guardLogic->GetTarget(0) : nullptr;
+        if (!guardTarget || guardLogic == logic)
+            PYTHON_RETURN_BOOL(false);
+        guard = guardTarget->GetKey();
+    }
+    if (logic)
+        logic->SetVRTeleportSubworldExit(std::move(guard));
+    PYTHON_RETURN_BOOL(logic != nullptr);
+}
+
 ///////////////////////////////////////////////////////////////////////////
 //
 // AddPlasmaMethods - the python method definitions
@@ -799,6 +824,7 @@ void cyMisc::AddPlasmaMethods3(PyObject* m)
         PYTHON_GLOBAL_METHOD_NOARGS(PtIsVRActive)
         PYTHON_GLOBAL_METHOD_NOARGS(PtOpenVRSettings)
         PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportLadder)
+        PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportSubworldExit)
         PYTHON_GLOBAL_METHOD(PtRegisterVRTeleportLinkRegion)
         PYTHON_GLOBAL_METHOD_NOARGS(PtGetInitPath)
     PYTHON_END_GLOBAL_METHOD_TABLE(m, cyMisc3)

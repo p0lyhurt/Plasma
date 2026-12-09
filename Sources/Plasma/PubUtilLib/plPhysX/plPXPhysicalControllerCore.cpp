@@ -636,6 +636,226 @@ struct plPXPhysicalControllerCore::SubworldRoute
     }
 };
 
+std::optional<plPhysicalControllerCore::SubworldTeleport> plPXPhysicalControllerCore::TraceTeleportSubworld(
+    std::vector<hsPoint3>& arc, bool canPanicLink, bool logFailure) const
+{
+    struct Region
+    {
+        plKey fKey;
+        plKey fWorld;
+        bool fOnExit;
+        const plPhysical* fGuard;
+    };
+    const auto getRegion = [](const physx::PxRigidActor& actor) -> std::optional<Region> {
+        const auto* data = static_cast<const plPXActorData*>(actor.userData);
+        const auto* physical = data ? data->GetPhysical() : nullptr;
+        if (!physical || physical->GetProperty(plSimulationInterface::kDisable))
+            return std::nullopt;
+        const auto key = physical->GetObjectKey();
+        const auto* object = key ? plSceneObject::ConvertNoRef(key->ObjectIsLoaded()) : nullptr;
+        if (!object)
+            return std::nullopt;
+        if (const auto* native = plSubworldRegionDetector::ConvertNoRef(object->GetModifierByType(plSubworldRegionDetector::Index())))
+            return Region{ native->GetKey(), native->GetSubworldKey(), native->TriggersOnExit(), nullptr };
+        for (size_t i = 0; i < object->GetNumModifiers(); ++i) {
+            const auto* logic = plLogicModifier::ConvertNoRef(object->GetModifier(i));
+            if (!logic || !logic->IsVRTeleportSubworldExit() || logic->Disabled())
+                continue;
+            const auto& guardKey = logic->GetVRTeleportSubworldExitGuard();
+            const auto* guard = guardKey ? plSceneObject::ConvertNoRef(guardKey->ObjectIsLoaded()) : nullptr;
+            const auto* sim = guard ? guard->GetSimulationInterface() : nullptr;
+            const auto* guardPhysical = sim ? sim->GetPhysical() : nullptr;
+            if (guardKey && (!guardPhysical || guardPhysical->GetWorldKey() != physical->GetWorldKey()))
+                continue;
+            return Region{ key, {}, true, guardPhysical };
+        }
+        return std::nullopt;
+    };
+    class RegionFilter : public plPXControllerFilterCallback
+    {
+    public:
+        explicit RegionFilter(const decltype(getRegion)& getRegion) : fGetRegion(getRegion) { }
+
+        physx::PxQueryHitType::Enum preFilter(const physx::PxFilterData&, const physx::PxShape*,
+                                              const physx::PxRigidActor* actor, physx::PxHitFlags&) override
+        {
+            return fGetRegion(*actor) ? physx::PxQueryHitType::eTOUCH : physx::PxQueryHitType::eNONE;
+        }
+
+    private:
+        const decltype(getRegion)& fGetRegion;
+    } filter(getRegion);
+
+    const auto feet = plPXConvert::ExtPoint(fController->getFootPosition());
+    const hsVector3 horizontal(arc.back().fX - feet.fX, arc.back().fY - feet.fY, 0.f);
+    const float length = horizontal.Magnitude();
+    if (length < .45f)
+        return std::nullopt;
+    const auto direction = horizontal / length;
+    const auto axis = plPXConvert::Vector(direction);
+    auto* scene = fController->getScene();
+    const auto detectorQuery = WalkingQueryFilter(1 << plSimDefs::kGroupDetector);
+    const auto chest = plPXConvert::Point(feet + hsVector3(0.f, 0.f, 2.f));
+    const auto end = chest + plPXConvert::Vector(horizontal);
+    const physx::PxVec3 downToFeet(0.f, 0.f, -1.7f);
+    physx::PxOverlapBufferN<32> hits;
+    const physx::PxBoxGeometry bounds(std::abs(horizontal.fX) * .5f + .1f,
+                                      std::abs(horizontal.fY) * .5f + .1f, .95f);
+    scene->overlap(bounds, physx::PxTransform((chest + end + downToFeet) * .5f), hits,
+                   detectorQuery, &filter);
+
+    std::optional<Region> selected;
+    float nearest = length;
+    hsPoint3 boundary;
+    hsVector3 boundaryNormal;
+    const physx::PxSphereGeometry point(.01f);
+    for (physx::PxU32 i = 0; i < hits.getNbTouches(); ++i) {
+        const auto& hit = hits.getTouch(i);
+        auto region = getRegion(*hit.actor);
+        if (!region || region->fWorld == fWorldKey)
+            continue;
+        const auto geometry = hit.shape->getGeometry();
+        const auto pose = physx::PxShapeExt::getGlobalPose(*hit.shape, *hit.actor);
+        if (region->fGuard) {
+            hsPoint3 guardCenter;
+            region->fGuard->GetPositionSim(guardCenter);
+            const auto center = plPXConvert::Point(physx::PxGeometryQuery::getWorldBounds(geometry.any(), pose).getCenter());
+            if (hsVector3(&center, &guardCenter) * direction <= 0.f)
+                continue;
+        }
+        const auto traceRegion = [&](const physx::PxVec3& from, const physx::PxVec3& to,
+                                     physx::PxRaycastHit& crossing) {
+            if (region->fOnExit &&
+                ((!region->fGuard && !physx::PxGeometryQuery::overlap(point, physx::PxTransform(from), geometry.any(), pose)) ||
+                 physx::PxGeometryQuery::overlap(point, physx::PxTransform(to), geometry.any(), pose)))
+                return false;
+            return physx::PxGeometryQuery::raycast(region->fOnExit ? to : from, region->fOnExit ? -axis : axis,
+                                                   geometry.any(), pose, length, physx::PxHitFlag::eDEFAULT, 1, &crossing) != 0;
+        };
+        physx::PxRaycastHit crossing;
+        // A low deck trigger can catch the legs while the chest clears it.
+        if (!traceRegion(chest, end, crossing) &&
+            (region->fOnExit || !traceRegion(chest + downToFeet, end + downToFeet, crossing)))
+            continue;
+        const float distance = region->fOnExit ? length - crossing.distance : crossing.distance;
+        if (distance >= nearest)
+            continue;
+        auto normal = plPXConvert::Vector(region->fOnExit ? crossing.normal : -crossing.normal);
+        normal.fZ = 0.f;
+        boundaryNormal = normal.MagnitudeSquared() > .01f ? normal / normal.Magnitude() : direction;
+        nearest = distance;
+        boundary = feet + direction * distance;
+        selected = std::move(region);
+    }
+    if (!selected && fWorldKey) {
+        // Some moving platforms return falling avatars to the main world
+        // through a detector below the deck, underneath the walking probes.
+        physx::PxBounds3 trajectory = physx::PxBounds3::empty();
+        for (const auto& sample : arc)
+            trajectory.include(plPXConvert::Point(sample));
+        trajectory.fattenFast(.1f);
+        physx::PxOverlapBufferN<32> dropRegions;
+        scene->overlap(physx::PxBoxGeometry(trajectory.getExtents()), physx::PxTransform(trajectory.getCenter()),
+                       dropRegions, detectorQuery, &filter);
+        for (size_t i = 1; i < arc.size() && !selected; ++i) {
+            const auto from = plPXConvert::Point(arc[i - 1]);
+            const auto delta = plPXConvert::Point(arc[i]) - from;
+            const float span = delta.magnitude();
+            if (delta.z >= 0.f || span < .001f)
+                continue;
+            float closest = span;
+            for (physx::PxU32 j = 0; j < dropRegions.getNbTouches(); ++j) {
+                const auto& hit = dropRegions.getTouch(j);
+                auto region = getRegion(*hit.actor);
+                if (!region || region->fOnExit || region->fWorld)
+                    continue;
+                const auto geometry = hit.shape->getGeometry();
+                const auto pose = physx::PxShapeExt::getGlobalPose(*hit.shape, *hit.actor);
+                physx::PxRaycastHit crossing;
+                if (!physx::PxGeometryQuery::raycast(from, delta / span, geometry.any(), pose, closest,
+                                                    physx::PxHitFlag::eDEFAULT, 1, &crossing) ||
+                    crossing.distance <= 0.f || crossing.normal.z < .7f)
+                    continue;
+                closest = crossing.distance;
+                boundary = plPXConvert::Point(crossing.position);
+                boundaryNormal.Set(0.f, 0.f, -1.f);
+                selected = std::move(region);
+            }
+        }
+    }
+    if (!selected)
+        return std::nullopt;
+
+    const auto* source = GetSubworldCI();
+    const auto* destination = selected->fWorld ? plSceneObject::ConvertNoRef(selected->fWorld->ObjectIsLoaded()) : nullptr;
+    const auto* coords = destination ? destination->GetCoordinateInterface() : nullptr;
+    auto* destinationScene = plSimulationMgr::GetInstance()->GetPhysX()->FindScene(selected->fWorld);
+    const auto& identity = hsMatrix44::IdentityMatrix();
+    const SubworldRoute route{
+        destinationScene, (coords ? coords->GetWorldToLocal() : identity) * (source ? source->GetLocalToWorld() : identity),
+        (source ? source->GetWorldToLocal() : identity) * (coords ? coords->GetLocalToWorld() : identity),
+        boundary, boundaryNormal,
+    };
+    SubworldTeleport result{ selected->fKey, selected->fWorld, {}, {}, {} };
+    const float panicDepth = kGravityMagnitude * (plAvBrainHuman::kAirTimePanicThreshold - .5f);
+    const auto findDrop = [&](const hsPoint3& aim) {
+        if (const auto drop = IFindTeleportDrop(aim, panicDepth,
+                                                canPanicLink, !canPanicLink || selected->fWorld, &route)) {
+            result.fFallStart = *drop;
+            result.fFallStartsInDestination = route.DistanceFromBoundary(*drop) >= 0.f;
+            if (result.fFallStartsInDestination)
+                result.fDestination = route.fToDestination * *drop;
+        }
+    };
+    bool crossed = false;
+    for (size_t i = 1; i < arc.size(); ++i) {
+        auto from = arc[i - 1];
+        const auto& to = arc[i];
+        if (!crossed) {
+            const float before = route.DistanceFromBoundary(from);
+            const float after = route.DistanceFromBoundary(to);
+            if (after < 0.f) {
+                if (TraceTeleportSegment(from, to))
+                    return std::nullopt;
+                continue;
+            }
+            if (before < 0.f) {
+                const auto boundary = from + (to - from) * (-before / (after - before));
+                if (TraceTeleportSegment(from, boundary))
+                    return std::nullopt;
+                from = boundary;
+            }
+            crossed = true;
+        }
+        if (!destinationScene || (selected->fWorld && !coords)) {
+            arc.resize(i + 1);
+            arc.back() = from;
+            return result;
+        }
+        if (auto hit = route.TraceDestination(from, to)) {
+            if (logFailure)
+                hsStatusMessageF("OpenXR movement: tracing {} to {} through {}.",
+                                 fWorldKey ? fWorldKey->GetName() : ST::string("main world"),
+                                 selected->fWorld ? selected->fWorld->GetName() : ST::string("main world"),
+                                 selected->fKey->GetName());
+            if (auto landing = IFindTeleportDestination(*hit, arc.front(), logFailure, &route))
+                result.fDestination = route.fToDestination * *landing;
+            else if (!IsTeleportSurfaceWalkable(*hit) || hit->Point.fZ < feet.fZ - panicDepth)
+                findDrop(hit->Point);
+            arc.resize(i + 1);
+            arc.back() = hit->Point;
+            result.fSurface = std::move(hit);
+            return result;
+        }
+    }
+    if (!crossed)
+        return std::nullopt;
+    // The long vertical fallback is a floor probe, not part of the visible arc.
+    findDrop(arc.back());
+    arc.pop_back();
+    return result;
+}
+
 bool plPXPhysicalControllerCore::IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const
 {
     return surface.Normal.fZ >= fController->getSlopeLimit();

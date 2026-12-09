@@ -210,8 +210,11 @@ struct plOpenXRMovement::Impl
         std::optional<hsPoint3> fDestination;
         std::optional<hsPoint3> fDropDestination;
         std::optional<plPhysicalControllerCore::LadderTeleport> fLadder;
+        std::optional<plPhysicalControllerCore::SubworldTeleport> fTransition;
         hsVector3 fAimDirection;
         plKey fSubworld;
+        hsMatrix44 fSimToWorld;
+        std::optional<hsMatrix44> fAimInDestination;
     };
     std::optional<TeleportGuide> fTeleportGuide;
     std::optional<float> fLastHeadingSample;
@@ -1469,7 +1472,7 @@ struct plOpenXRMovement::Impl
     }
 
     TeleportGuide TraceTeleportGuide(plPhysicalControllerCore& controller, const hsPoint3& origin,
-                                     const hsVector3& forward) const
+                                     const hsVector3& forward, bool logFailure = false) const
     {
         constexpr int kSegments = 30;
         constexpr float kFlightTime = 1.25f;
@@ -1502,6 +1505,12 @@ struct plOpenXRMovement::Impl
         auto probeEnd = guide.fArc.back();
         probeEnd.fZ -= kDropDepth;
         guide.fArc.push_back(probeEnd);
+        guide.fTransition = controller.TraceTeleportSubworld(guide.fArc, canPanicLink, logFailure);
+        if (guide.fTransition) {
+            guide.fDropDestination = guide.fTransition->fFallStart;
+            return guide;
+        }
+
         const auto trajectory = guide.fArc;
         guide.fArc.resize(1);
         // Missing geometry in an isolated simulation is not evidence of a
@@ -1549,6 +1558,12 @@ struct plOpenXRMovement::Impl
         return guide;
     }
 
+    static const plCoordinateInterface* GetTeleportWorldCoords(const plKey& world)
+    {
+        const auto* object = world ? plSceneObject::ConvertNoRef(world->ObjectIsLoaded()) : nullptr;
+        return object ? object->GetCoordinateInterface() : nullptr;
+    }
+
     bool UpdateTeleport(plPhysicalControllerCore* controller, bool canWalk)
     {
         if (!canWalk || !fTeleportStick || fJump) {
@@ -1575,8 +1590,72 @@ struct plOpenXRMovement::Impl
         auto preview = std::exchange(fTeleportGuide, std::nullopt);
         if (!preview || preview->fSubworld != controller->GetSubworld())
             return false;
-        if (IsTeleportOriginObstructed(*controller, preview->fArc.front()))
+        auto origin = preview->fArc.front();
+        auto aimDirection = preview->fAimDirection;
+        const auto* subworld = controller->GetSubworldCI();
+        if (preview->fAimInDestination) {
+            const auto* destination = GetTeleportWorldCoords(preview->fTransition->fWorld);
+            if (!destination)
+                return false;
+            // Recast toward the point shown on the deck, using its current
+            // position. A world-space ray would slide across a rotating deck.
+            auto aim = destination->GetLocalToWorld() * *preview->fAimInDestination;
+            if (subworld)
+                aim = subworld->GetWorldToLocal() * aim;
+            const auto adjustedOrigin = aim.GetTranslate();
+            if (controller->TraceTeleportSegment(origin, adjustedOrigin))
+                return false;
+            origin = adjustedOrigin;
+            aimDirection = aim * hsVector3(0.f, 0.f, 1.f);
+        } else if (subworld && preview->fTransition && !preview->fTransition->fWorld) {
+            // Keep the displayed shot fixed against the main world while
+            // the source platform moves between rendering and stick release.
+            const auto previewToSim = subworld->GetWorldToLocal() * preview->fSimToWorld;
+            origin = previewToSim * origin;
+            aimDirection = previewToSim * aimDirection;
+        }
+        if (IsTeleportOriginObstructed(*controller, origin))
             return false;
+        if (preview->fTransition) {
+            const auto confirmed = TraceTeleportGuide(*controller, origin, aimDirection, true);
+            const auto& transition = confirmed.fTransition;
+            if (!transition || transition->fRegion != preview->fTransition->fRegion ||
+                transition->fWorld != preview->fTransition->fWorld) {
+                if (preview->fAimInDestination)
+                    hsStatusMessage("OpenXR movement: the subworld crossing changed before teleport release.");
+                return false;
+            }
+            if (preview->fTransition->fFallStart) {
+                if (!transition->fFallStart ||
+                    transition->fFallStartsInDestination != preview->fTransition->fFallStartsInDestination)
+                    return false;
+                const auto& simToWorld = subworld ? subworld->GetLocalToWorld() : hsMatrix44::IdentityMatrix();
+                const auto shown = preview->fSimToWorld * *preview->fTransition->fFallStart;
+                const auto current = simToWorld * *transition->fFallStart;
+                if (hsVector3(&shown, &current).MagnitudeSquared() >= .01f)
+                    return false;
+                const bool dropped = transition->fFallStartsInDestination
+                    ? controller->TeleportTo(*transition->fDestination, std::nullopt, &transition->fWorld)
+                    : controller->TeleportTo(*transition->fFallStart);
+                if (dropped)
+                    hsStatusMessage("OpenXR movement: teleported over the edge along a subworld transition.");
+                return dropped;
+            }
+            if (transition->fFallStart || !preview->fTransition->fDestination || !transition->fDestination)
+                return false;
+            const float shift = hsVector3(&*transition->fDestination, &*preview->fTransition->fDestination).MagnitudeSquared();
+            if (shift >= .01f) {
+                hsStatusMessageF("OpenXR movement: the subworld landing moved {.2f} ft in destination space before release.",
+                                 std::sqrt(shift));
+                return false;
+            }
+            if (!controller->TeleportTo(*transition->fDestination, std::nullopt, &transition->fWorld)) {
+                hsStatusMessage("OpenXR movement: the avatar controller declined a validated subworld landing.");
+                return false;
+            }
+            hsStatusMessage("OpenXR movement: teleported across a subworld boundary.");
+            return true;
+        }
         if (!preview->fDestination && !preview->fDropDestination && !preview->fLadder) {
             controller->FindTeleportLadder(preview->fArc.front(), preview->fAimDirection, true);
             if (preview->fSurface)
@@ -1643,7 +1722,12 @@ struct plOpenXRMovement::Impl
             return;
         }
         const auto forward = aim * hsVector3(0.f, 0.f, 1.f);
-        fTeleportGuide.emplace(TraceTeleportGuide(*controller, origin, forward));
+        auto& guide = fTeleportGuide.emplace(TraceTeleportGuide(*controller, origin, forward));
+        guide.fSimToWorld = subworld ? subworld->GetLocalToWorld() : hsMatrix44::IdentityMatrix();
+        if (guide.fTransition && guide.fTransition->fDestination && !guide.fTransition->fFallStart) {
+            if (const auto* destination = GetTeleportWorldCoords(guide.fTransition->fWorld))
+                guide.fAimInDestination = destination->GetWorldToLocal() * worldAim;
+        }
     }
 
     void PrepareSimulation()
@@ -3108,6 +3192,8 @@ struct plOpenXRMovement::Impl
                     const auto& simToWorld = subworld ? subworld->GetLocalToWorld() : hsMatrix44::IdentityMatrix();
                     const auto& guide = *fTeleportGuide;
                     const auto* surface = guide.fDestination && guide.fSurface ? &*guide.fSurface : nullptr;
+                    if (guide.fTransition && guide.fTransition->fDestination && guide.fTransition->fSurface && !guide.fDropDestination)
+                        surface = &*guide.fTransition->fSurface;
                     auto warning = guide.fDropDestination;
                     if (warning)
                         warning->fZ = guide.fArc.front().fZ;

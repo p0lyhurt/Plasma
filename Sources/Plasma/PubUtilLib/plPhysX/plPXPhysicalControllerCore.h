@@ -97,6 +97,9 @@ public:
     void SetPositionSim(const hsPoint3& pos) override;
     std::optional<plControllerHitRecord> TraceTeleportSegment(const hsPoint3& start,
                                                               const hsPoint3& end) const override;
+    std::optional<SubworldTeleport> TraceTeleportSubworld(std::vector<hsPoint3>& arc,
+                                                           bool canPanicLink,
+                                                           bool logFailure) const override;
     bool IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const override;
     std::optional<hsPoint3> FindTeleportDestination(const plControllerHitRecord& surface,
                                                     const hsPoint3& aimOrigin,

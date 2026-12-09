@@ -51,26 +51,40 @@ from PlasmaConstants import *
 exitRgn = ptAttribActivator(1,"exit region")
 safetyRgn = ptAttribActivator(2,"safety region")
 
-#globals
-
-inSafetyRegion = False
-
-
 class xExitSubworld(ptResponder):
 
     def __init__(self):
         ptResponder.__init__(self)
         self.id = 53634
         self.version = 1
+        self.inSafetyRegion = False
+        self.vrExitRegions = None
 
     def OnServerInitComplete(self):
         # If you delay waiting on an exclusive lock from the server, slow clients
         # will fall through the exit region and panic link... bye-bye muzzafakka!
         exitRgn.volumeSensorNoArbitration()
+        registerExit = globals().get("PtRegisterVRTeleportSubworldExit")
+        if registerExit and exitRgn.value and safetyRgn.value:
+            guard = safetyRgn.value[0]
+            for activator in exitRgn.value:
+                if registerExit(activator, guard):
+                    self.vrExitRegions = (
+                        (activator.getParentKey() or activator).getSceneObject(),
+                        (guard.getParentKey() or guard).getSceneObject(),
+                    )
+
+    def _staysInSubworld(self, avatar):
+        if not self.vrExitRegions or not PtIsVRActive():
+            return False
+        exitCenter, guardCenter = (region.position() for region in self.vrExitRegions)
+        pos = avatar.position()
+        # A teleport can skip the safety volume while moving toward it.
+        # Check which side of the exit the avatar actually landed on.
+        return ((pos.getX() - exitCenter.getX()) * (guardCenter.getX() - exitCenter.getX()) +
+                (pos.getY() - exitCenter.getY()) * (guardCenter.getY() - exitCenter.getY())) > 0
 
     def OnNotify(self,state,id,events):
-        global inSafetyRegion
-
         local = PtGetLocalAvatar()
         avatar = PtFindAvatar(events)
         if (avatar != local):
@@ -79,12 +93,13 @@ class xExitSubworld(ptResponder):
         for event in events:
             if (event[0] == kCollisionEvent):
                 entry = event[1]  # are we entering or exiting?
-                if (id == exitRgn.id and not inSafetyRegion and not entry):
-                    avatar.avatar.exitSubWorld()
+                if id == exitRgn.id and not self.inSafetyRegion and not entry:
+                    if not self._staysInSubworld(avatar):
+                        avatar.avatar.exitSubWorld()
                     return
                 elif (id == safetyRgn.id):
                     PtDebugPrint("in safety region = ",entry)
-                    inSafetyRegion  = entry
+                    self.inSafetyRegion = entry
                     return
         
         

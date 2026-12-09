@@ -228,9 +228,22 @@ public:
         plKey fDestinationWorld;
     };
 
+    struct SubworldTeleport
+    {
+        plKey fRegion;
+        plKey fWorld;
+        std::optional<hsPoint3> fDestination;
+        std::optional<plControllerHitRecord> fSurface;
+        std::optional<hsPoint3> fFallStart;
+        bool fFallStartsInDestination = false;
+    };
+
     // Teleport queries use the controller's simulation space, including in subworlds.
     virtual std::optional<plControllerHitRecord> TraceTeleportSegment(const hsPoint3& start,
                                                                       const hsPoint3& end) const = 0;
+    virtual std::optional<SubworldTeleport> TraceTeleportSubworld(std::vector<hsPoint3>& arc,
+                                                                   bool canPanicLink,
+                                                                   bool logFailure) const = 0;
     virtual bool IsTeleportSurfaceWalkable(const plControllerHitRecord& surface) const = 0;
     virtual std::optional<hsPoint3> FindTeleportDestination(const plControllerHitRecord& surface,
                                                             const hsPoint3& aimOrigin,
