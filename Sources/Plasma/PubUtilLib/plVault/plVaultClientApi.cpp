@@ -602,17 +602,17 @@ static void VaultNodeDeleted (
 }
 
 //============================================================================
-static void SaveDirtyNodes () {
+static void SaveDirtyNodes(bool flush = false) {
     // Save a max of 5Kb every quarter second
     static const unsigned kSaveUpdateIntervalMs     = 250;
     static const unsigned kMaxBytesPerSaveUpdate    = 5 * 1024;
     static unsigned s_nextSaveMs;
     unsigned currTimeMs = hsTimer::GetMilliSeconds<uint32_t>() | 1;
-    if (!s_nextSaveMs || signed(s_nextSaveMs - currTimeMs) <= 0) {
+    if (flush || !s_nextSaveMs || signed(s_nextSaveMs - currTimeMs) <= 0) {
         s_nextSaveMs = (currTimeMs + kSaveUpdateIntervalMs) | 1;
         unsigned bytesWritten = 0;
         for (const auto& [nodeId, node] : s_nodes) {
-            if (bytesWritten >= kMaxBytesPerSaveUpdate)
+            if (!flush && bytesWritten >= kMaxBytesPerSaveUpdate)
                 break;
             if (node->IsDirty()) {
                 if (unsigned bytes = NetCliAuthVaultNodeSave(node.Get(), [](auto result) {}); bytes) {
@@ -1294,6 +1294,8 @@ void VaultInitialize () {
 
 //============================================================================
 void VaultDestroy () {
+    if (NetCommIsOffline())
+        SaveDirtyNodes(true);
     NetCliAuthVaultSetRecvNodeChangedHandler(nullptr);
     NetCliAuthVaultSetRecvNodeAddedHandler(nullptr);
     NetCliAuthVaultSetRecvNodeRemovedHandler(nullptr);
@@ -1629,9 +1631,11 @@ void VaultForceSaveNodeAndWait (
     hsWeakRef<NetVaultNode> node
 ) {
     bool complete = false;
-    NetCliAuthVaultNodeSave(node.Get(), [&complete](auto result) {
+    // Clean nodes have no transaction and will never get a completion callback.
+    if (!NetCliAuthVaultNodeSave(node.Get(), [&complete](auto result) {
         complete = true;
-    });
+    }))
+        return;
 
     while (!complete) {
         NetClientUpdate();
@@ -3536,6 +3540,8 @@ void VaultDownloadAndWait (
 
 //============================================================================
 void VaultCull (unsigned vaultId) {
+    if (NetCommIsOffline())
+        SaveDirtyNodes(true);
     VaultCallbackSuppressor suppress;
 
     // Remove the node from the global table

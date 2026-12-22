@@ -284,6 +284,8 @@ target_link_libraries(
         "$<$<AND:$<PLATFORM_ID:Darwin>,$<VERSION_LESS:${CMAKE_OSX_DEPLOYMENT_TARGET},10.9>>:-framework IOKit>"
         $<$<PLATFORM_ID:Darwin>:${LibArchive_LIBRARIES}>
 )
+option(PLASMA_DEFAULT_OFFLINE_MODE "Start Windows plClient with a local account" ON)
+target_compile_definitions(plClient PRIVATE PLASMA_DEFAULT_OFFLINE_MODE=$<BOOL:${PLASMA_DEFAULT_OFFLINE_MODE}>)
 target_include_directories(plClient PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(PLASMA_EXTERNAL_RELEASE)

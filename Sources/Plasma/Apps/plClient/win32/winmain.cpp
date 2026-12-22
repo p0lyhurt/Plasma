@@ -109,6 +109,8 @@ extern bool gSDLLocal;
 
 enum
 {
+    kArgOfflineMode,
+    kArgOnlineMode,
     kArgSkipLoginDialog,
     kArgServerIni,
     kArgLocalData,
@@ -122,6 +124,8 @@ enum
 };
 
 static const plCmdArgDef s_cmdLineArgs[] = {
+    { kCmdArgFlagged | kCmdTypeBool, "OfflineMode", kArgOfflineMode },
+    { kCmdArgFlagged | kCmdTypeBool, "OnlineMode", kArgOnlineMode },
     { kCmdArgFlagged  | kCmdTypeBool,       "SkipLoginDialog", kArgSkipLoginDialog },
     { kCmdArgFlagged  | kCmdTypeString,     "ServerIni",       kArgServerIni },
     { kCmdArgFlagged  | kCmdTypeBool,       "LocalData",       kArgLocalData   },
@@ -1075,7 +1079,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
     plCmdParser cmdParser(s_cmdLineArgs, std::size(s_cmdLineArgs));
     cmdParser.Parse(args);
 
-    bool doIntroDialogs = true;
+    NetCommSetOfflineMode(!cmdParser.IsSpecified(kArgOnlineMode) &&
+                          (PLASMA_DEFAULT_OFFLINE_MODE || cmdParser.IsSpecified(kArgOfflineMode)));
+    if (NetCommIsOffline())
+        gDataServerLocal = gPythonLocal = gSDLLocal = true;
+
+    bool doIntroDialogs = !NetCommIsOffline();
 #ifndef PLASMA_EXTERNAL_RELEASE
     if (cmdParser.IsSpecified(kArgSkipLoginDialog))
         doIntroDialogs = false;
@@ -1124,7 +1133,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
     memset(&pi, 0, sizeof(pi));
     si.cb = sizeof(si);
 
-    if (!eventExists) // if it is missing, assume patcher wasn't launched
+    if (!eventExists && !NetCommIsOffline()) // if it is missing, assume patcher wasn't launched
     {
         if(!CreateProcessW(s_patcherExeName, nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
         {
@@ -1192,7 +1201,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
     hsStatusMessageF("Plasma 2.0.{}.{} - {}", PLASMA2_MAJOR_VERSION, PLASMA2_MINOR_VERSION, plProduct::ProductString());
 
     try {
-        gClient.LoadServerIni(serverIni);
+        if (!NetCommIsOffline())
+            gClient.LoadServerIni(serverIni);
     } catch (const pfServerIniParseException& exc) {
         hsMessageBox(ST::format("Error in {} file. Please check your URU installation.\n{}", serverIni.GetFileName(), exc.what()), ST_LITERAL("Error"), hsMessageBoxNormal);
         return PARABLE_NORMAL_EXIT;
@@ -1212,9 +1222,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPWSTR lpCmdLine, int 
     bool                needExit = false;
     LoginDialogParam    loginParam;
     memset(&loginParam, 0, sizeof(loginParam));
-    LoadUserPass(&loginParam);
+    if (NetCommIsOffline()) {
+        NetCommAuthenticate(nullptr);
+        while (!NetCommIsLoginComplete())
+            NetCommUpdate();
+        if (IS_NET_ERROR(NetCommGetAuthResult())) {
+            hsMessageBox(ST_LITERAL("Cannot open the offline vault."), ST_LITERAL("Offline login failed"), hsMessageBoxNormal);
+            needExit = true;
+        }
+    } else {
+        LoadUserPass(&loginParam);
+    }
 
-    if (!doIntroDialogs && loginParam.remember) {
+    if (!NetCommIsOffline() && !doIntroDialogs && loginParam.remember) {
         ENetError auth;
 
         NetCommSetAccountUsernamePassword(loginParam.username, loginParam.namePassHash);

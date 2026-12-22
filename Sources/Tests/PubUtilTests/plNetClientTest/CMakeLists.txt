@@ -1,5 +1,7 @@
 set(plNetClientTest_SOURCES
     test_plNetClientMsgScreener.cpp
+    test_plOfflineVault.cpp
+    test_plLocalMoss.cpp
 )
 
 plasma_test(test_plNetClient SOURCES ${plNetClientTest_SOURCES})
@@ -10,9 +12,12 @@ target_link_libraries(
         CoreLib
         pnNucleusInc
         plNetClient
+        plNetGameLib
+        pnNetProtocol
         plPubUtilInc
         pfAnimation
         pfAudio
+        pfConsoleCore
         pfCamera
         pfConditional
         pfMessage

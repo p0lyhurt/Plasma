@@ -41,6 +41,8 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 *==LICENSE==*/
 
 #include "plNglAuth.h"
+#include "plOfflineServer.h"
+#include "plOfflineState.h"
 
 #include <algorithm>
 #include <chrono>
@@ -4486,6 +4488,15 @@ void NetCliAuthLoginRequest (
     const char16_t                  os[],
     FNetCliAuthLoginRequestCallback callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        auto dir = plFileSystem::GetUserDataPath();
+        bool loaded = dir.IsValid() && db.Open(std::filesystem::u8path(dir.AsString().c_str()) / "Offline.vault");
+        auto result = loaded ? kNetSuccess : kNetErrInternalError;
+        auto players = db.Players();
+        callback(result, db.account, 0, 1, players.data(), static_cast<unsigned>(players.size()));
+        return;
+    }
     // Cache updated login info if provided.
     if (!accountName.empty())
         s_accountName = accountName;
@@ -4506,6 +4517,13 @@ void NetCliAuthAgeRequest (
     const plUUID&                       ageInstId,
     FNetCliAuthAgeRequestCallback       callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        auto info = db.Age(ageName, ageInstId, ageName);
+        auto result = db.Save();
+        plOffline::Post([=] { callback(result, 1, info->GetUInt32_1(), info->GetUuid_1(), plNetAddress{}); });
+        return;
+    }
     AgeRequestTrans * trans = new AgeRequestTrans(
         ageName,
         ageInstId,
@@ -4574,6 +4592,24 @@ void NetCliAuthPlayerCreateRequest (
         callback(error, playerInfo);
     }
     else {
+        if (plOffline::enabled) {
+            auto& db = plOffline::vault;
+            auto players = db.Players();
+            if (players.size() >= kMaxPlayersPerAccount) {
+                plOffline::Post([=] { callback(kNetErrMaxPlayersOnAcct, {}); });
+                return;
+            }
+            for (const auto& player : players) {
+                if (!player.playerName.compare_i(name)) {
+                    plOffline::Post([=] { callback(kNetErrPlayerAlreadyExists, {}); });
+                    return;
+                }
+            }
+            auto player = db.Player(name, avatarShape);
+            auto result = db.Save();
+            plOffline::Post([=] { callback(result, player); });
+            return;
+        }
         PlayerCreateRequestTrans * trans = new PlayerCreateRequestTrans(
             name,
             avatarShape,
@@ -4589,6 +4625,16 @@ void NetCliAuthPlayerDeleteRequest (
     unsigned                                playerId,
     FNetCliAuthPlayerDeleteRequestCallback  callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        bool valid = (db.nodes.count(playerId) &&
+                     db.nodes.at(playerId)->GetNodeType() == plVault::kNodeType_VNodeMgrPlayer);
+        if (valid)
+            db.Delete(playerId);
+        auto result = valid ? db.Save() : kNetErrPlayerNotFound;
+        plOffline::Post([=] { callback(result); });
+        return;
+    }
     PlayerDeleteRequestTrans * trans = new PlayerDeleteRequestTrans(
         playerId,
         std::move(callback)
@@ -4630,6 +4676,16 @@ void NetCliAuthSetPlayerRequest (
     unsigned                            playerInt,
     FNetCliAuthSetPlayerRequestCallback callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        bool valid = !playerInt || (db.nodes.count(playerInt) &&
+                     db.nodes.at(playerInt)->GetNodeType() == plVault::kNodeType_VNodeMgrPlayer);
+        if (valid)
+            db.active = playerInt;
+        auto result = valid ? kNetSuccess : kNetErrPlayerNotFound;
+        plOffline::Post([=] { callback(result); });
+        return;
+    }
     SetPlayerRequestTrans * trans = new SetPlayerRequestTrans(
         playerInt,
         std::move(callback)
@@ -4662,6 +4718,10 @@ void NetCliAuthGetPublicAgeList (
     const ST::string&                   ageName,
     FNetCliAuthGetPublicAgeListCallback callback
 ) {
+    if (plOffline::enabled) {
+        plOffline::Post([=] { callback(kNetSuccess, {}); });
+        return;
+    }
     GetPublicAgeListTrans * trans = new GetPublicAgeListTrans(
         ageName,
         std::move(callback)
@@ -4784,6 +4844,13 @@ void NetCliAuthVaultNodeCreate (
     NetVaultNode *              templateNode,
     FNetCliAuthVaultNodeCreated callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        auto node = db.Create(templateNode->GetNodeType(), 0, templateNode);
+        auto result = db.Save();
+        plOffline::Post([=] { callback(result, node->GetNodeId()); });
+        return;
+    }
     VaultCreateNodeTrans * trans = new VaultCreateNodeTrans(
         templateNode,
         std::move(callback)
@@ -4796,6 +4863,12 @@ void NetCliAuthVaultNodeFetch (
     unsigned                    nodeId,
     FNetCliAuthVaultNodeFetched callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        auto node = db.nodes.count(nodeId) ? db.nodes.at(nodeId) : plOffline::Vault::Node{};
+        plOffline::Post([=] { callback(node ? kNetSuccess : kNetErrVaultNodeNotFound, node.Get()); });
+        return;
+    }
     VaultFetchNodeTrans * trans = new VaultFetchNodeTrans(
         nodeId,
         std::move(callback)
@@ -4808,6 +4881,15 @@ void NetCliAuthVaultNodeFind (
     NetVaultNode *              templateNode,
     FNetCliAuthVaultNodeFind    callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        std::vector<unsigned> ids;
+        for (auto& [id, node] : db.nodes)
+            if (!plOffline::IsObjectState(*node) && node->Matches(templateNode))
+                ids.push_back(id);
+        plOffline::Post([=] { callback(kNetSuccess, static_cast<unsigned>(ids.size()), ids.data()); });
+        return;
+    }
     VaultFindNodeTrans * trans = new VaultFindNodeTrans(
         templateNode,
         std::move(callback)
@@ -4838,6 +4920,15 @@ unsigned NetCliAuthVaultNodeSave (
     std::vector<uint8_t> buffer;
     node->Write(&buffer, ioFlags);
 
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        auto it = db.nodes.find(node->GetNodeId());
+        if (it != db.nodes.end())
+            it->second->CopyFrom(node);
+        auto result = it == db.nodes.end() ? kNetErrVaultNodeNotFound : db.Save();
+        plOffline::Post([=] { if (callback) callback(result); });
+        return static_cast<unsigned>(buffer.size());
+    }
     VaultSaveNodeTrans * trans = new VaultSaveNodeTrans(
         node->GetNodeId(),
         node->GetRevision(),
@@ -4853,6 +4944,11 @@ unsigned NetCliAuthVaultNodeSave (
 void NetCliAuthVaultNodeDelete (
     unsigned                    nodeId
 ) {
+    if (plOffline::enabled) {
+        plOffline::vault.Delete(nodeId);
+        plOffline::vault.Save();
+        return;
+    }
     hsAssert(false, "eric, implement me");
 }
 
@@ -4863,6 +4959,20 @@ void NetCliAuthVaultNodeAdd (
     unsigned                        ownerId,
     FNetCliAuthVaultNodeAddCallback callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        bool valid = db.nodes.count(parentId) && db.nodes.count(childId);
+        if (valid)
+            db.Add(parentId, childId, ownerId);
+        auto result = valid ? db.Save() : kNetErrVaultNodeNotFound;
+        plOffline::Post([=] {
+            if (result == kNetSuccess && s_vaultNodeAddedHandler)
+                s_vaultNodeAddedHandler(parentId, childId, ownerId);
+            if (callback)
+                callback(result);
+        });
+        return;
+    }
     VaultAddNodeTrans * trans = new VaultAddNodeTrans(
         parentId,
         childId,
@@ -4878,6 +4988,20 @@ void NetCliAuthVaultNodeRemove (
     unsigned                            childId,
     FNetCliAuthVaultNodeRemoveCallback  callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        bool valid = db.nodes.count(parentId) && db.nodes.count(childId);
+        if (valid)
+            db.Remove(parentId, childId);
+        auto result = valid ? db.Save() : kNetErrVaultNodeNotFound;
+        plOffline::Post([=] {
+            if (result == kNetSuccess && s_vaultNodeRemovedHandler)
+                s_vaultNodeRemovedHandler(parentId, childId);
+            if (callback)
+                callback(result);
+        });
+        return;
+    }
     VaultRemoveNodeTrans * trans = new VaultRemoveNodeTrans(
         parentId,
         childId,
@@ -4891,6 +5015,12 @@ void NetCliAuthVaultFetchNodeRefs (
     unsigned                        nodeId,
     FNetCliAuthVaultNodeRefsFetched callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        auto refs = db.Tree(nodeId);
+        plOffline::Post([=]() mutable { callback(kNetSuccess, refs.data(), static_cast<unsigned>(refs.size())); });
+        return;
+    }
     VaultFetchNodeRefsTrans * trans = new VaultFetchNodeRefsTrans(
         nodeId,
         std::move(callback)
@@ -4904,6 +5034,14 @@ void NetCliAuthVaultSetSeen (
     unsigned    childId,
     bool        seen
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        for (auto& ref : db.refs)
+            if (ref.parentId == parentId && ref.childId == childId)
+                ref.seen = seen;
+        db.Save();
+        return;
+    }
     CliAuConn * conn = GetConnIncRef("SetSeen");
     if (!conn)
         return;
@@ -4952,6 +5090,14 @@ void NetCliAuthVaultInitAge (
     unsigned                    ageLanguage,        // optional. not used in match
     FNetCliAuthAgeInitCallback  callback
 ) {
+    if (plOffline::enabled) {
+        auto& db = plOffline::vault;
+        auto info = db.Age(ageFilename, ageInstId, ageInstName, ageUserName, ageDesc,
+                           parentAgeInstId, ageSequenceNumber, ageLanguage);
+        auto result = db.Save();
+        plOffline::Post([=] { callback(result, info->GetUInt32_1(), info->GetNodeId()); });
+        return;
+    }
     VaultInitAgeTrans * trans = new VaultInitAgeTrans(
         std::move(callback),
         ageInstId,

@@ -45,6 +45,7 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include <utility>
 
 #include "Intern.h"
+#include "plOfflineServer.h"
 
 namespace Ngl {
 /*****************************************************************************
@@ -177,6 +178,8 @@ void NetClientDestroy (bool wait) {
 
 //============================================================================
 void NetClientUpdate () {
+    if (plOffline::enabled)
+        plOffline::Update();
     NetTransUpdate();
 }
 

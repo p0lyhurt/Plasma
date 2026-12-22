@@ -45,6 +45,7 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "plNetLinkingMgr.h"
 
 #include "hsResMgr.h"
+#include "hsTimer.h"
 
 #include "plAgeLoader/plAgeLoader.h"
 #include "plAvatar/plAvatarMgr.h"
@@ -206,6 +207,10 @@ void plNCAgeLeaver::ExecNextOp () {
         //====================================================================
         case kUnloadAge: {
             nc->BeginTask();
+            // A script can change a puzzle and link in the same frame.
+            // Serialize pending object changes before culling this Age's vault.
+            if (NetCommIsOffline())
+                nc->ISendDirtyState(hsTimer::GetSysSeconds());
             NetCliGameDisconnect();
 
             // Cull nodes that were part of this age vault (but not shared by the player's vault)

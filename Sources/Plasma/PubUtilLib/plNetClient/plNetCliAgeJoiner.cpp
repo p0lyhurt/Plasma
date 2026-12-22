@@ -186,6 +186,11 @@ void plNCAgeJoiner::Start () {
 
     plNetClientMgr * nc = plNetClientMgr::GetInstance();
     nc->SetFlagsBit(plNetClientMgr::kPlayingGame, false);
+    if (NetCommIsOffline()) {
+        nc->SetFlagsBit(plNetClientApp::kLocalTriggers);
+        nc->SetSinglePlayerMode(true);
+        nc->SetObjectOwner(true);
+    }
     nc->ResetServerTimeOffset();
     nc->fRequiredNumInitialSDLStates    = 0;
     nc->fNumInitialSDLStates            = 0;

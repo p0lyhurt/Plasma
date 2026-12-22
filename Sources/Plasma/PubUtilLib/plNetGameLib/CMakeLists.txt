@@ -11,6 +11,11 @@ set(plNetGameLib_HEADERS
 set(plNetGameLib_SOURCES
     plNglAuth.cpp
     plNglCore.cpp
+    plOfflineServer.h
+    plOfflineServer.cpp
+    plOfflineVault.h
+    plOfflineState.h
+    plOfflineState.cpp
     plNglFile.cpp
     plNglGame.cpp
     plNglGateKeeper.cpp
@@ -41,6 +46,8 @@ target_link_libraries(
         pnUtils
         pnUUID
         plVault
+        plSDL
+        plNetMessage
 )
 
 source_group("Header Files" FILES ${plNetGameLib_HEADERS})

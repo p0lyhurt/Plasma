@@ -120,6 +120,8 @@ bool                                NetCommNeedToLoadAvatar ();
 void                                NetCommSetAvatarLoaded (bool loaded = true);
 void                                NetCommChangeMyPassword (const ST::string& password);
 
+void NetCommSetOfflineMode(bool offline);
+bool NetCommIsOffline();
 void NetCommStartup ();
 void NetCommShutdown ();
 void NetCommUpdate ();

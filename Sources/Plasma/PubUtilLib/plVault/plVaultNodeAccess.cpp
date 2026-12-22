@@ -52,6 +52,7 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "plGImage/plPNG.h"
 #include "plNetCommon/plNetServerSessionInfo.h"
 #include "plSDL/plSDL.h"
+#include "plNetGameLib/plOfflineServer.h"
 
 #include "plVaultConstants.h"
 #include "plVaultClientApi.h"
@@ -178,6 +179,17 @@ bool VaultSDLNode::GetStateDataRecord (plStateDataRecord * rec, unsigned readOpt
 //============================================================================
 void VaultSDLNode::SetStateDataRecord (const plStateDataRecord * rec, unsigned writeOptions) {
     hsRAMStream ram;
+    // The online server merges partial Python updates to Personal and
+    // other Age vaults. Offline the cached record is the authoritative copy.
+    const auto* delta = plOffline::enabled && (writeOptions & plSDL::kDirtyOnly) ? rec : nullptr;
+    plStateDataRecord merged;
+    if (delta &&
+        GetStateDataRecord(&merged) && merged.GetDescriptor() == rec->GetDescriptor()) {
+        merged.UpdateFrom(*rec, plSDL::kDirtyOnly);
+        rec = &merged;
+        // A later getAgeSDL() must not mark earlier edits as new again.
+        writeOptions = (writeOptions & ~plSDL::kDirtyOnly) | plSDL::kDontWriteDirtyFlag;
+    }
     rec->WriteStreamHeader(&ram);
     rec->Write(&ram, 0, writeOptions);
     ram.Rewind();
@@ -189,6 +201,9 @@ void VaultSDLNode::SetStateDataRecord (const plStateDataRecord * rec, unsigned w
     ram.CopyToMem(buf);
     SetSDLData(buf, bytes);
     free(buf);
+
+    if (delta && delta->IsDirty() && plOffline::ageVaultChanged)
+        plOffline::ageVaultChanged(base->GetNodeId(), *delta);
 }
 
 //============================================================================

@@ -69,6 +69,9 @@ You can contact Cyan Worlds, Inc. by email legal@cyan.com
 #include "plNetGameLib/plNetGameLib.h"
 #include "plNetMessage/plNetMessage.h"
 #include "plVault/plVault.h"
+#include "plNetGameLib/plOfflineServer.h"
+#include "plNetGameLib/plOfflineState.h"
+#include "plSDL/plSDL.h"
 
 #include "pfMessage/pfKIMsg.h"
 
@@ -505,6 +508,10 @@ static void INetCliAuthAgeRequestCallback (
         s_age.ageInstId = ageInstId;
         s_age.ageVaultId = ageVaultId;
 
+        if (NetCommIsOffline()) {
+            INetCliGameJoinAgeRequestCallback(kNetSuccess, param);
+            return;
+        }
         ST::string gameAddrStr = gameAddr.GetHostString();
         ST::string ageInstIdStr = ageInstId.AsString();
 
@@ -652,7 +659,30 @@ void NetCommChangeMyPassword (const ST::string& password) {
 }
 
 //============================================================================
+static hsRef<RelVaultNode> CurrentAgeSDL();
+
+static void QueueAgeVaultChange(unsigned nodeId, const plStateDataRecord& delta)
+{
+    // MOSS forwards vault edits to the live Age as non-initial SDL. An edit
+    // to a different Age (e.g. collecting a Relto page) must stay in its vault.
+    auto* client = plNetClientApp::GetInstance();
+    if (!client || !s_age.ageVaultId || client->GetFlagsBit(plNetClientApp::kNeedInitialAgeStateCount))
+        return;
+    auto current = CurrentAgeSDL();
+    if (!current || current->GetNodeId() != nodeId)
+        return;
+
+    hsRef<plNetMsgSDLState> msg(delta.PrepNetMsg(0, plSDL::kDirtyOnly), hsStealRef);
+    msg->ObjectInfo()->SetUoid(client->GetAgeSDLObjectUoid(s_age.ageDatasetName));
+    plOffline::Post([root = s_age.ageVaultId, msg] {
+        if (!s_shutdown && root == s_age.ageVaultId)
+            NetCommRecvMsg(msg.Get());
+    });
+}
+
 void NetCommStartup () {
+    if (NetCommIsOffline())
+        plOffline::ageVaultChanged = QueueAgeVaultChange;
     s_shutdown = false;
 
     AsyncCoreInitialize();
@@ -670,6 +700,9 @@ void NetCommStartup () {
 
 //============================================================================
 void NetCommShutdown () {
+    plOffline::ageVaultChanged = nullptr;
+    if (NetCommIsOffline())
+        plOffline::vault.FlushWorld();
     s_shutdown = true;
 
     NetCliGameDisconnect();
@@ -717,7 +750,12 @@ void NetCommUpdate () {
 }
 
 //============================================================================
+bool NetCommIsOffline() { return plOffline::enabled; }
+void NetCommSetOfflineMode(bool offline) { plOffline::enabled = offline; }
+
 void NetCommConnect () {
+    if (NetCommIsOffline())
+        return;
 
     const ST::string* addrs;
     unsigned count;
@@ -792,9 +830,45 @@ void NetCommDisconnect () {
 }
 
 //============================================================================
+static hsRef<RelVaultNode> CurrentAgeSDL()
+{
+    if (auto info = VaultGetAgeInfoNode())
+        return info->GetChildNode(plVault::kNodeType_SDL, 1);
+    return nullptr;
+}
+
 void NetCommSendMsg (
     plNetMessage *  msg
 ) {
+    if (NetCommIsOffline()) {
+        if (auto* state = plNetMsgSDLState::ConvertNoRef(msg)) {
+            // Loading an Age can itself emit default values before replay.
+            if (s_age.ageVaultId && !plNetClientApp::GetInstance()->GetFlagsBit(plNetClientApp::kNeedInitialAgeStateCount)) {
+                hsRef<RelVaultNode> ageSDL;
+                if (state->ObjectInfo()->GetUoid().GetObjectName() == plSDL::kAgeSDLObjectName)
+                    ageSDL = CurrentAgeSDL();
+                plOffline::StoreState(plOffline::vault, s_age.ageVaultId, ageSDL.Get(), *state);
+            }
+        } else if (plNetMsgMembersListReq::ConvertNoRef(msg)) {
+            plOffline::Post([] {
+                plNetMsgMembersList members;
+                NetCommRecvMsg(&members);
+            });
+        } else if (plNetMsgGameStateRequest::ConvertNoRef(msg)) {
+            plOffline::Post([root = s_age.ageVaultId] {
+                if (root != s_age.ageVaultId)
+                    return;
+                auto ageSDL = CurrentAgeSDL();
+                auto hook = plNetClientApp::GetInstance()->GetAgeSDLObjectUoid(s_age.ageDatasetName);
+                auto count = plOffline::ReplayState(plOffline::vault, root, ageSDL.Get(), hook,
+                                                    [](auto* state) { NetCommRecvMsg(state); });
+                plNetMsgInitialAgeStateSent complete;
+                complete.SetNumInitialSDLStates(count);
+                NetCommRecvMsg(&complete);
+            });
+        }
+        return;
+    }
     msg->SetPlayerID(NetCommGetPlayer()->playerInt);
 
     hsRAMStream stream;
@@ -847,7 +921,7 @@ void NetCommAuthenticate (
 ) {
     s_loginComplete = false;
 
-    s_account.accountName = s_iniAccountUsername;
+    s_account.accountName = NetCommIsOffline() ? ST_LITERAL("Local") : s_iniAccountUsername;
     memcpy(s_account.accountNamePassHash, s_namePassHash, sizeof(ShaDigest));
 
     NetCliAuthLoginRequest(
@@ -864,6 +938,8 @@ void NetCommLinkToAge (     // --> plNetCommLinkToAgeMsg
     const NetCommAge &      age,
     void *                  param
 ) {
+    if (NetCommIsOffline())
+        plOffline::vault.FlushWorld();
     s_age = age;
 
     if (plNetClientApp::GetInstance()->GetFlagsBit(plNetClientApp::kLinkingToOfflineAge)) {

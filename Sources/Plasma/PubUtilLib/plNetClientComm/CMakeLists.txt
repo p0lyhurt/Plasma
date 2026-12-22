@@ -29,6 +29,8 @@ target_link_libraries(
         plFile
         plNetGameLib
         plNetMessage
+        pnNetProtocol
+        plSDL
         plVault
 )
 
